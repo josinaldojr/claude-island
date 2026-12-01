@@ -1,11 +1,16 @@
 # Claude Island
 
-Uma "ilha" flutuante no topo da tela, estilo Dynamic Island, que mostra quanto
-você já usou do Claude Code: a janela de **5 horas** e o limite **semanal**.
+Uma "ilha" flutuante no estilo Dynamic Island que mostra quanto você já usou do
+Claude Code: a janela de **5 horas** e o limite **semanal**.
 
-- **Compacta:** pílula preta com dois anéis (5h e 7d) e a porcentagem de cada um.
+- **Compacta:** pílula com dois anéis (5h e 7d) e a porcentagem de cada um.
+  Um ponto verde pulsa quando o Claude Code está em uso.
 - **Expandida** (passe o mouse): barras de progresso, quando cada limite reinicia
-  e, se o seu plano tiver, o semanal por modelo (Opus/Sonnet).
+  (com contagem regressiva em segundos na reta final), mini-gráfico do histórico,
+  **projeção** ("no ritmo atual, esgota 15:20") e, se o seu plano tiver, o
+  semanal por modelo (Opus/Sonnet).
+- **Alertas:** ao cruzar **80%** e **95%** chega uma notificação do Windows; a borda
+  fica âmbar (≥ 80%) e vermelha pulsante (≥ 95%).
 - Cores: verde < 50%, âmbar < 80%, vermelho ≥ 80%.
 
 ## Como usar
@@ -14,9 +19,18 @@ você já usou do Claude Code: a janela de **5 horas** e o limite **semanal**.
 |---|---|
 | Passar o mouse | Expande |
 | Clique esquerdo | Fixa/solta aberta |
+| **Ctrl+Alt+I** (global) | Expande/recolhe de qualquer lugar |
+| Arrastar | Move a ilha; perto de um canto/centro/lateral ela encaixa, senão fica onde soltou |
 | Clique direito | Fecha o app |
-| Ícones de posição | No rodapé da versão expandida: topo (esquerda/centro/direita) ou lateral (esquerda/direita). A escolha é salva em `%APPDATA%\claude-island\position.txt` |
+| Ícones de posição (rodapé) | Topo (esquerda/centro/direita) ou lateral (esquerda/direita, em pé) |
 | "atualizar" / "sair" | Botões no rodapé da versão expandida |
+
+### Ícone na bandeja
+
+Clique esquerdo expande/recolhe; clique direito abre o menu: ocultar a ilha,
+atualizar, **posição**, **monitor**, **tema** (escuro/claro), **cor de destaque**,
+**ocultar quando ocioso** (vira uma faixa fina que expande ao passar o mouse),
+notificações, **iniciar com o Windows** e sair.
 
 ## Compilar no Windows
 
@@ -28,11 +42,11 @@ cargo build --release
 .\target\release\claude-island.exe
 ```
 
-O `.exe` é independente; você pode copiá-lo para qualquer lugar.
+O `.exe` é independente; você pode copiá-lo para qualquer lugar. Ao enviar uma
+tag `v*` para o GitHub, a Action em `.github/workflows/release.yml` compila e
+anexa o `.exe` à release.
 
-### Abrir junto com o Windows
-
-`Win + R` → `shell:startup` → crie um atalho para o `claude-island.exe` nessa pasta.
+Para abrir junto com o Windows, use "Iniciar com o Windows" no menu da bandeja.
 
 ## De onde vêm os dados
 
@@ -44,21 +58,50 @@ Claude Code já salvou em `%USERPROFILE%\.claude\.credentials.json`.
 - O arquivo é relido a cada consulta, então quando o Claude Code renova o token,
   o app pega o novo sozinho. Se aparecer "Token expirou", basta abrir o Claude Code uma vez.
 - O token só é usado na requisição; nada é gravado.
+- Se o servidor limitar as consultas (HTTP 429), o app espera mais (respeita o
+  `Retry-After` e dobra o intervalo, até 15 min) e mostra a última leitura salva.
+- "Em uso" vem de olhar se alguma conversa em `~\.claude\projects` foi escrita no último minuto.
 
 > Esse endpoint não é documentado oficialmente e pode mudar. Se mudar, o app
 > mostra "Formato de resposta mudou" em vez de quebrar.
 
-## Configuração (variáveis de ambiente)
+## Configuração
 
-| Variável | Padrão | Para quê |
-|---|---|---|
-| `CLAUDE_ISLAND_INTERVAL` | `60` | Segundos entre consultas (mínimo 30) |
-| `CLAUDE_ISLAND_POSITION` | — | Força a posição: `top-left`, `top-center`, `top-right`, `side-left` ou `side-right` |
-| `CLAUDE_CONFIG_DIR` | — | Se você usa uma pasta de config diferente no Claude Code |
-| `CLAUDE_CODE_OAUTH_TOKEN` | — | Usa este token em vez do arquivo (ex.: gerado com `claude setup-token`) |
+Tudo fica em `%APPDATA%\claude-island\config.toml` (criado ao mudar algo pelo menu
+ou arrastando a ilha). Exemplo com os padrões:
+
+```toml
+position = "top-center"   # top-left | top-center | top-right | side-left | side-right | free
+monitor = 0               # 0 = principal
+theme = "dark"            # dark | light
+accent = "claude"         # claude | blue | green | purple | pink
+interval = 60             # segundos entre consultas (mínimo 30)
+notifications = true
+warn_at = 80.0
+critical_at = 95.0
+hotkey = "ctrl+alt+i"
+auto_hide = false
+```
+
+Variáveis de ambiente (têm prioridade sobre o arquivo):
+
+| Variável | Para quê |
+|---|---|
+| `CLAUDE_ISLAND_INTERVAL` | Segundos entre consultas (mínimo 30) |
+| `CLAUDE_ISLAND_POSITION` | Força a posição (`top-left`, `top-center`, ...) |
+| `CLAUDE_CONFIG_DIR` | Se você usa uma pasta de config diferente no Claude Code |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Usa este token em vez do arquivo (ex.: gerado com `claude setup-token`) |
+
+Também ficam em `%APPDATA%\claude-island\`: `history.csv` (7 dias de leituras, usado
+no gráfico e na projeção) e `usage-cache.json` (última resposta boa).
 
 ## Estrutura
 
-- `src/usage.rs` — lê as credenciais e consulta o uso.
 - `src/main.rs` — janela sem bordas, transparente e sempre no topo (eframe/egui),
-  animação de expandir e desenho da pílula.
+  animações, desenho, arrastar/encaixar, alertas e a consulta em segundo plano.
+- `src/usage.rs` — lê as credenciais e consulta o uso (com cache e tratamento de 429).
+- `src/config.rs` — `config.toml`.
+- `src/tray.rs` — ícone e menu da bandeja.
+- `src/history.rs` — histórico em disco, gráfico e projeção de consumo.
+- `src/activity.rs` — detecta se o Claude Code está em uso.
+- `src/sys.rs` — Windows: monitores, notificações, iniciar com o sistema, moldura do DWM.
