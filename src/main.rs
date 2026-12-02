@@ -4,6 +4,7 @@
 mod activity;
 mod config;
 mod history;
+mod sessions;
 mod sys;
 mod tray;
 mod usage;
@@ -33,6 +34,8 @@ const EXPANDED: Vec2 = vec2(380.0, 252.0);
 const MARGIN: f32 = 8.0;
 const SNAP: f32 = 56.0; // distância de encaixe magnético ao arrastar
 const ANIM_SECS: f32 = 0.22;
+const CTX_HEADER_H: f32 = 22.0; // título da seção "Contexto"
+const CTX_ROW_H: f32 = 19.0;
 
 const AMBER: Color32 = Color32::from_rgb(255, 159, 10);
 
@@ -117,6 +120,7 @@ struct IslandApp {
     autostart: bool,
     monitors: Vec<sys::MonitorArea>,
     activity: Arc<AtomicBool>,
+    sessions: sessions::Shared,
     ev_rx: Receiver<Ev>,
     tray: Option<tray::Tray>,
     _hotkey: Option<GlobalHotKeyManager>,
@@ -609,7 +613,12 @@ impl eframe::App for IslandApp {
         let compact = if vertical { COMPACT_V } else { COMPACT };
         let mini = if vertical { MINI_V } else { MINI_H };
         let base = compact + (mini - compact) * m;
-        let mut size = base + (EXPANDED - base) * ease;
+        let ctx_sessions = self.sessions.lock().unwrap().clone();
+        let mut expanded = EXPANDED;
+        if !ctx_sessions.is_empty() {
+            expanded.y += CTX_HEADER_H + CTX_ROW_H * ctx_sessions.len() as f32;
+        }
+        let mut size = base + (expanded - base) * ease;
         if self.hidden {
             size = vec2(1.0, 1.0);
         }
@@ -849,6 +858,40 @@ impl eframe::App for IslandApp {
                 );
             }
 
+            // janela de contexto de cada sessão aberta
+            if !ctx_sessions.is_empty() {
+                let top = y + if extras.is_empty() { 0.0 } else { 22.0 };
+                painter.text(pos2(l, top), Align2::LEFT_CENTER, "Contexto · sessões abertas", small.clone(), pal.dim.gamma_multiply(a));
+                let mut ry = top + CTX_HEADER_H - 4.0;
+                for s in &ctx_sessions {
+                    let pct = s.percent();
+                    let col = level_color(pct);
+                    let mut name = s.name.clone();
+                    if name.chars().count() > 15 {
+                        name = name.chars().take(14).collect::<String>() + "…";
+                    }
+                    if s.active {
+                        painter.circle_filled(pos2(l + 3.0, ry), 2.5, green.gamma_multiply(a * dot_alpha));
+                    }
+                    painter.text(pos2(l + 11.0, ry), Align2::LEFT_CENTER, name, small.clone(), pal.text.gamma_multiply(a));
+                    painter.text(
+                        pos2(r, ry),
+                        Align2::RIGHT_CENTER,
+                        format!("{:.0}% · {}", pct, sessions::fmt_tokens(s.used)),
+                        small.clone(),
+                        col.gamma_multiply(a),
+                    );
+                    bar(
+                        &painter,
+                        Rect::from_min_max(pos2(l + 118.0, ry - 2.5), pos2(r - 86.0, ry + 2.5)),
+                        pct,
+                        col.gamma_multiply(a),
+                        pal.track,
+                    );
+                    ry += CTX_ROW_H;
+                }
+            }
+
             // separador + rodapé: seletor de posição e ações
             let fy = rect.bottom() - 20.0;
             painter.line_segment(
@@ -964,6 +1007,7 @@ fn main() -> eframe::Result {
             }));
             let refresh_tx = spawn_worker(ctx.clone(), shared.clone(), Duration::from_secs(cfg.interval));
             let activity = activity::spawn(ctx.clone());
+            let sessions = sessions::spawn(ctx.clone());
 
             // eventos da bandeja e do atalho global chegam por um único canal
             let (ev_tx, ev_rx) = mpsc::channel::<Ev>();
@@ -999,6 +1043,7 @@ fn main() -> eframe::Result {
                 autostart,
                 monitors,
                 activity,
+                sessions,
                 ev_rx,
                 tray,
                 _hotkey: hotkey,
