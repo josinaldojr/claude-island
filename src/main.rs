@@ -262,7 +262,7 @@ fn santa_chimney(p: &egui::Painter, pill: Rect, radius: f32, time: f64, ppp: f32
     let lane = Rect::from_min_max(pos2(x0, pill.top() + margin), pos2(x0 + w, pill.bottom() - margin));
     let clip = p.with_clip_rect(lane);
     let mut mesh = egui::Mesh::default();
-    mesh.add_colored_rect(lane, Color32::from_rgb(70, 34, 30).gamma_multiply(alpha));
+    mesh.add_colored_rect(lane, Color32::from_rgb(40, 38, 30).gamma_multiply(alpha * 0.5));
     let (bw, bh) = (5.0 * px, 2.0 * px);
     let mut row = 0;
     let mut y = lane.top();
@@ -271,7 +271,7 @@ fn santa_chimney(p: &egui::Painter, pill: Rect, radius: f32, time: f64, ppp: f32
         let mut x = lane.left() - shift;
         while x < lane.right() {
             let r = Rect::from_min_size(pos2(snap(x), snap(y)), vec2(bw, bh));
-            mesh.add_colored_rect(r, Color32::from_rgb(158, 66, 54).gamma_multiply(alpha));
+            mesh.add_colored_rect(r, Color32::from_rgb(110, 56, 46).gamma_multiply(alpha * 0.45));
             x += bw + px;
         }
         y += bh + px;
