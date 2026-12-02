@@ -105,8 +105,8 @@ pub fn monitors() -> Vec<MonitorArea> {
 pub fn configure_window(cc: &eframe::CreationContext<'_>) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-        DwmSetWindowAttribute,
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND, DwmSetWindowAttribute,
     };
     let Ok(handle) = cc.window_handle() else { return };
     let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
@@ -116,6 +116,9 @@ pub fn configure_window(cc: &eframe::CreationContext<'_>) {
         DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, &none as *const _ as *const _, 4);
         let pref = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &pref as *const _ as *const _, 4);
+        // desliga a renderização do frame não-cliente (DWMNCRP_DISABLED = 1): remove a sombra retangular
+        let nc_disabled: i32 = 1;
+        DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY as u32, &nc_disabled as *const _ as *const _, 4);
     }
 }
 
