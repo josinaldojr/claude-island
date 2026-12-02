@@ -349,10 +349,7 @@ fn dock_icon(p: &egui::Painter, rect: Rect, dock: Dock, active: bool, hovered: b
 }
 
 fn monitor_rect(m: &sys::MonitorArea, ppp: f32) -> Rect {
-    Rect::from_min_max(
-        pos2(m.left as f32 / ppp, m.top as f32 / ppp),
-        pos2(m.right as f32 / ppp, m.bottom as f32 / ppp),
-    )
+    m.to_rect(ppp)
 }
 
 // ---------- posicionamento ----------
@@ -600,8 +597,8 @@ impl eframe::App for IslandApp {
         // O ponteiro também é lido direto do sistema: a faixa fina (modo ocioso)
         // não recebe eventos de mouse de forma confiável.
         let ppp = ctx.pixels_per_point();
-        let over_window = ctx.input(|i| i.viewport().outer_rect).zip(sys::cursor_pos()).is_some_and(|(r, (cx, cy))| {
-            r.expand2(vec2(1.0, 3.0)).contains(pos2(cx as f32 / ppp, cy as f32 / ppp))
+        let over_window = ctx.input(|i| i.viewport().outer_rect).zip(sys::cursor_pos(ppp)).is_some_and(|(r, (cx, cy))| {
+            r.expand2(vec2(1.0, 3.0)).contains(pos2(cx, cy))
         });
         let hovered = !self.hidden && (ctx.input(|i| i.pointer.hover_pos().is_some()) || over_window);
         let t = ctx.animate_bool_with_time(Id::unique("expand"), hovered || self.pinned, ANIM_SECS);
@@ -957,7 +954,7 @@ fn main() -> eframe::Result {
         "Claude Island",
         options,
         Box::new(move |cc| {
-            sys::strip_dwm_frame(cc);
+            sys::configure_window(cc);
             let ctx = cc.egui_ctx.clone();
 
             let shared = Arc::new(Mutex::new(Shared {

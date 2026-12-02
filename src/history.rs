@@ -1,5 +1,5 @@
 //! Histórico de uso (gráfico) e projeção de quando o limite acaba.
-//! Guardado em `%APPDATA%\claude-island\history.csv` (t,p5,p7), 7 dias no máximo.
+//! Guardado em `history.csv` na pasta de configuração (t,p5,p7), 7 dias no máximo.
 
 use std::io::Write;
 use std::path::PathBuf;

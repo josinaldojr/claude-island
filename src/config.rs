@@ -1,4 +1,5 @@
-//! Configuração única em `%APPDATA%\claude-island\config.toml`.
+//! Configuração única em `%APPDATA%\claude-island\config.toml` (Windows) ou
+//! `~/Library/Application Support/claude-island/config.toml` (macOS).
 //! Variáveis de ambiente (`CLAUDE_ISLAND_INTERVAL`, `CLAUDE_ISLAND_POSITION`)
 //! continuam valendo e têm prioridade sobre o arquivo.
 
@@ -131,7 +132,7 @@ pub struct Config {
     pub accent: Accent,
     /// segundos entre consultas (mínimo 30)
     pub interval: u64,
-    /// notificação do Windows ao cruzar `warn_at` e `critical_at`
+    /// notificação do sistema ao cruzar `warn_at` e `critical_at`
     pub notifications: bool,
     pub warn_at: f32,
     pub critical_at: f32,
@@ -162,8 +163,29 @@ impl Default for Config {
 }
 
 pub fn dir() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME"))?;
-    Some(PathBuf::from(base).join("claude-island"))
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("APPDATA")?;
+        return Some(PathBuf::from(base).join("claude-island"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")?;
+        return Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("claude-island"),
+        );
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
+            return Some(PathBuf::from(base).join("claude-island"));
+        }
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join(".config").join("claude-island"))
+    }
 }
 
 fn path() -> Option<PathBuf> {

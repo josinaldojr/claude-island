@@ -100,7 +100,13 @@ impl Tray {
         menu.append(&PredefinedMenuItem::separator()).ok()?;
         menu.append(&check("autohide".into(), "Ocultar quando ocioso")).ok()?;
         menu.append(&check("notify".into(), &format!("Notificar em {:.0}% e {:.0}%", cfg.warn_at, cfg.critical_at))).ok()?;
-        menu.append(&check("autostart".into(), "Iniciar com o Windows")).ok()?;
+        #[cfg(windows)]
+        const AUTOSTART_LABEL: &str = "Iniciar com o Windows";
+        #[cfg(target_os = "macos")]
+        const AUTOSTART_LABEL: &str = "Iniciar com o macOS";
+        #[cfg(not(any(windows, target_os = "macos")))]
+        const AUTOSTART_LABEL: &str = "Iniciar com o sistema";
+        menu.append(&check("autostart".into(), AUTOSTART_LABEL)).ok()?;
 
         let hk = if hotkey_ok {
             format!("Atalho: {}", cfg.hotkey)

@@ -1,7 +1,7 @@
 name: Release
 
-# Gera o claude-island.exe e anexa à release quando uma tag v* é enviada
-# (ex.: git tag v0.2.0 && git push origin v0.2.0). Também roda manualmente.
+# Gera os binários para Windows e macOS (Universal) e anexa à release quando uma
+# tag v* é enviada (ex.: git tag v0.3.0 && git push origin v0.3.0). Também roda manualmente.
 on:
   push:
     tags: ["v*"]
@@ -18,7 +18,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release
       - name: Empacotar
         shell: pwsh
         run: |
@@ -36,3 +36,64 @@ jobs:
           files: |
             dist/claude-island.exe
             claude-island-windows-x64.zip
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (Apple Silicon + Intel)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+      - name: Empacotar (.app universal)
+        run: |
+          APP="dist/Claude Island.app"
+          mkdir -p "$APP/Contents/MacOS"
+          lipo -create \
+            target/aarch64-apple-darwin/release/claude-island \
+            target/x86_64-apple-darwin/release/claude-island \
+            -output "$APP/Contents/MacOS/claude-island"
+          chmod +x "$APP/Contents/MacOS/claude-island"
+          cat > "$APP/Contents/Info.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Claude Island</string>
+            <key>CFBundleDisplayName</key>
+            <string>Claude Island</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.claude-island.app</string>
+            <key>CFBundleVersion</key>
+            <string>0.1.0</string>
+            <key>CFBundleShortVersionString</key>
+            <string>0.1.0</string>
+            <key>CFBundleExecutable</key>
+            <string>claude-island</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>12.0</string>
+            <key>LSUIElement</key>
+            <true/>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          ditto -c -k --sequesterRsrc --keepParent "$APP" claude-island-macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claude-island-macos-universal
+          path: claude-island-macos-universal.zip
+      - name: Anexar à release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            claude-island-macos-universal.zip
