@@ -33,7 +33,7 @@ const MINI_V: Vec2 = vec2(8.0, 96.0);
 const EXPANDED: Vec2 = vec2(380.0, 252.0);
 const MARGIN: f32 = 8.0;
 const SNAP: f32 = 56.0; // distância de encaixe magnético ao arrastar
-const ANIM_SECS: f32 = 0.22;
+const ANIM_SECS: f32 = 0.36;
 const CTX_HEADER_H: f32 = 22.0; // título da seção "Contexto"
 const CTX_ROW_H: f32 = 19.0;
 
@@ -129,6 +129,13 @@ fn xmas_lights(p: &egui::Painter, pill: Rect, radius: f32, time: f32, alpha: f32
         let tw = 0.35 + 0.65 * ((time * 2.6 + i as f32 * 1.7).sin() * 0.5 + 0.5);
         p.circle_filled(pos2(x, pill.top() + 3.0), 1.7, COLORS[i % 4].gamma_multiply(tw * alpha));
     }
+}
+
+/// Curva de mola: passa um pouco do alvo e assenta (ease-out-back).
+fn spring(t: f32) -> f32 {
+    const C1: f32 = 1.7;
+    let u = t - 1.0;
+    1.0 + (C1 + 1.0) * u * u * u + C1 * u * u
 }
 
 fn level_color(p: f32) -> Color32 {
@@ -669,7 +676,11 @@ impl eframe::App for IslandApp {
         });
         let hovered = !self.hidden && (ctx.input(|i| i.pointer.hover_pos().is_some()) || over_window);
         let t = ctx.animate_bool_with_time(Id::unique("expand"), hovered || self.pinned, ANIM_SECS);
-        let ease = 1.0 - (1.0 - t).powi(3); // ease-out cúbico
+        // expande com mola (passa um pouco do tamanho e assenta); recolhe suave, sem ricochete
+        let ease = if hovered || self.pinned { spring(t) } else { 1.0 - (1.0 - t).powi(3) };
+        let ease_c = ease.min(1.0);
+        // entrada em cascata: cada bloco do conteúdo aparece (e desliza) um pouco depois do anterior
+        let stage = |i: f32| ((ease_c - (0.28 + i * 0.1)) / 0.3).clamp(0.0, 1.0);
         let want_mini = self.cfg.auto_hide && !hovered && !self.pinned && lvl == 0 && !self.hidden;
         let m = ctx.animate_bool_with_time(Id::unique("mini"), want_mini, 0.25);
 
@@ -708,7 +719,7 @@ impl eframe::App for IslandApp {
         let p7 = ctx.animate_value_with_time(Id::unique("p7"), raw7, 0.6);
 
         // histórico + projeção só quando o conteúdo expandido está visível
-        let a = ((ease - 0.55) / 0.45).clamp(0.0, 1.0);
+        let a = stage(0.0);
         let mut series5 = Vec::new();
         let mut series7 = Vec::new();
         let (mut proj5, mut proj7) = (Projection::Unknown, Projection::Unknown);
@@ -726,7 +737,7 @@ impl eframe::App for IslandApp {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
         let painter = ui.painter_at(rect);
         let base_r = base.x.min(base.y) / 2.0;
-        let radius = (base_r + (26.0 - base_r) * ease) as u8;
+        let radius = (base_r + (26.0 - base_r) * ease_c) as u8;
         // 1px de folga: evita franjas claras do antialiasing na borda da janela transparente
         let pill_rect = rect.shrink(1.0);
         painter.rect_filled(pill_rect, CornerRadius::same(radius), pal.bg);
@@ -844,7 +855,8 @@ impl eframe::App for IslandApp {
         if a > 0.0 {
             let l = rect.left() + 22.0;
             let r = rect.right() - 22.0;
-            let mut y = 24.0;
+            let slide = |a: f32| 8.0 * (1.0 - a) * (1.0 - a);
+            let mut y = 24.0 + slide(a);
 
             spark(&painter, pos2(l + 6.0, y), 6.0, pal.accent.gamma_multiply(a));
             painter.text(pos2(l + 20.0, y), Align2::LEFT_CENTER, "Claude Code", FontId::proportional(14.0), pal.text.gamma_multiply(a));
@@ -862,12 +874,18 @@ impl eframe::App for IslandApp {
             };
             let status_col = if error.is_some() { AMBER } else { pal.dim };
             painter.text(pos2(r, y), Align2::RIGHT_CENTER, status, small.clone(), status_col.gamma_multiply(a));
-            y += 24.0;
+            y += 24.0 - slide(a);
 
-            for (title, win, pct, weekly, series, proj, span) in [
+            for (idx, (title, win, pct, weekly, series, proj, span)) in [
                 ("Sessão · 5 horas", &five, p5, false, &series5, proj5, 5 * 3600),
                 ("Semana · 7 dias", &week, p7, true, &series7, proj7, 7 * 86400),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let a = stage(1.0 + idx as f32);
+                let dy = slide(a);
+                y += dy;
                 let col = level_color(pct);
                 painter.text(pos2(l, y + 9.0), Align2::LEFT_CENTER, title, body.clone(), pal.text.gamma_multiply(a));
                 painter.text(
@@ -878,7 +896,7 @@ impl eframe::App for IslandApp {
                     col.gamma_multiply(a),
                 );
                 y += 24.0;
-                bar(&painter, Rect::from_min_max(pos2(l, y), pos2(r, y + 6.0)), pct, col.gamma_multiply(a), pal.track);
+                bar(&painter, Rect::from_min_max(pos2(l, y), pos2(r, y + 6.0)), pct, col.gamma_multiply(a), pal.track.gamma_multiply(a));
                 y += 16.0;
 
                 // reinício (destacado na reta final) + gráfico do histórico
@@ -903,10 +921,12 @@ impl eframe::App for IslandApp {
                 // projeção de consumo
                 let (txt, pc) = projection_text(proj, weekly, now);
                 painter.text(pos2(l, y), Align2::LEFT_CENTER, txt, small.clone(), pc.unwrap_or(pal.dim).gamma_multiply(a * 0.9));
-                y += 19.0;
+                y += 19.0 - dy;
             }
 
-            // limites por modelo (se o plano tiver)
+            // limites por modelo (se o plano tiver) + contexto: 4º bloco da cascata
+            let a = stage(3.0);
+            y += slide(a);
             let mut extras = Vec::new();
             if let Some(u) = &usage {
                 if let Some(w) = &u.seven_day_opus {
@@ -954,14 +974,15 @@ impl eframe::App for IslandApp {
                         Rect::from_min_max(pos2(l + 118.0, ry - 2.5), pos2(r - 86.0, ry + 2.5)),
                         pct,
                         col.gamma_multiply(a),
-                        pal.track,
+                        pal.track.gamma_multiply(a),
                     );
                     ry += CTX_ROW_H;
                 }
             }
 
             // separador + rodapé: seletor de posição e ações
-            let fy = rect.bottom() - 20.0;
+            let a = stage(4.0);
+            let fy = rect.bottom() - 20.0 + slide(a);
             painter.line_segment(
                 [pos2(l, fy - 16.0), pos2(r, fy - 16.0)],
                 Stroke::new(1.0, pal.border.gamma_multiply(a * 0.7)),
@@ -1125,4 +1146,17 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spring;
+
+    #[test]
+    fn spring_overshoots_then_settles() {
+        assert!(spring(0.0).abs() < 1e-6);
+        assert!((spring(1.0) - 1.0).abs() < 1e-6);
+        let peak = (0..=100).map(|i| spring(i as f32 / 100.0)).fold(0.0, f32::max);
+        assert!(peak > 1.03 && peak < 1.15, "pico {peak}");
+    }
 }
