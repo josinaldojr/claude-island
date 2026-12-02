@@ -30,7 +30,7 @@ mostra quanto você já usou do Claude Code: a janela de **5 horas** e o limite
 ### Ícone na bandeja / barra de menus
 
 Clique esquerdo expande/recolhe; clique direito abre o menu: ocultar a ilha,
-atualizar, **posição**, **monitor**, **tema** (escuro/claro), **cor de destaque**,
+atualizar, **posição**, **monitor**, **tema** (Escuro, Claro, Meia-noite, Dracula, Nord, Solarized e Natal 🎄), **cor de destaque**,
 **ocultar quando ocioso** (vira uma faixa fina que expande ao passar o mouse),
 notificações, **iniciar com o sistema** (Windows/macOS) e sair.
 
@@ -109,7 +109,7 @@ O `config.toml` é criado ao mudar algo pelo menu ou arrastando a ilha. Exemplo 
 ```toml
 position = "top-center"   # top-left | top-center | top-right | side-left | side-right | free
 monitor = 0               # 0 = principal
-theme = "dark"            # dark | light
+theme = "dark"            # dark | light | midnight | dracula | nord | solarized | natal
 accent = "claude"         # claude | blue | green | purple | pink
 interval = 60             # segundos entre consultas (mínimo 30)
 notifications = true

@@ -52,23 +52,82 @@ struct Pal {
 fn palette(theme: Theme, accent: Accent) -> Pal {
     let [r, g, b] = accent.rgb();
     let accent = Color32::from_rgb(r, g, b);
+    let c = |r, g, b| Color32::from_rgb(r, g, b);
     match theme {
         Theme::Dark => Pal {
-            bg: Color32::from_rgb(0, 0, 0),
-            text: Color32::from_rgb(245, 245, 247),
-            dim: Color32::from_rgb(142, 142, 147),
-            track: Color32::from_rgb(44, 44, 46),
-            border: Color32::from_rgb(58, 58, 60),
+            bg: c(0, 0, 0),
+            text: c(245, 245, 247),
+            dim: c(142, 142, 147),
+            track: c(44, 44, 46),
+            border: c(58, 58, 60),
             accent,
         },
         Theme::Light => Pal {
-            bg: Color32::from_rgb(250, 250, 252),
-            text: Color32::from_rgb(28, 28, 30),
-            dim: Color32::from_rgb(110, 110, 116),
-            track: Color32::from_rgb(222, 222, 226),
-            border: Color32::from_rgb(200, 200, 206),
+            bg: c(250, 250, 252),
+            text: c(28, 28, 30),
+            dim: c(110, 110, 116),
+            track: c(222, 222, 226),
+            border: c(200, 200, 206),
             accent,
         },
+        Theme::Midnight => Pal {
+            bg: c(10, 14, 30),
+            text: c(232, 236, 255),
+            dim: c(125, 135, 170),
+            track: c(30, 38, 70),
+            border: c(45, 55, 95),
+            accent,
+        },
+        Theme::Dracula => Pal {
+            bg: c(40, 42, 54),
+            text: c(248, 248, 242),
+            dim: c(160, 164, 190),
+            track: c(68, 71, 90),
+            border: c(98, 114, 164),
+            accent,
+        },
+        Theme::Nord => Pal {
+            bg: c(46, 52, 64),
+            text: c(236, 239, 244),
+            dim: c(129, 142, 164),
+            track: c(67, 76, 94),
+            border: c(76, 86, 106),
+            accent,
+        },
+        Theme::Solarized => Pal {
+            bg: c(0, 43, 54),
+            text: c(238, 232, 213),
+            dim: c(131, 148, 150),
+            track: c(7, 54, 66),
+            border: c(88, 110, 117),
+            accent,
+        },
+        // verde-pinheiro com destaque vermelho (ignora a cor de destaque escolhida)
+        Theme::Natal => Pal {
+            bg: c(12, 43, 27),
+            text: c(255, 248, 235),
+            dim: c(168, 196, 172),
+            track: c(30, 70, 48),
+            border: c(150, 40, 45),
+            accent: c(230, 57, 70),
+        },
+    }
+}
+
+/// Fileira de luzinhas piscando na borda superior (tema Natal).
+fn xmas_lights(p: &egui::Painter, pill: Rect, radius: f32, time: f32, alpha: f32) {
+    const COLORS: [Color32; 4] = [
+        Color32::from_rgb(230, 57, 70),
+        Color32::from_rgb(48, 209, 88),
+        Color32::from_rgb(255, 214, 10),
+        Color32::from_rgb(100, 180, 255),
+    ];
+    let (x0, x1) = (pill.left() + radius.max(10.0), pill.right() - radius.max(10.0));
+    let n = (((x1 - x0) / 16.0) as usize).max(2);
+    for i in 0..=n {
+        let x = x0 + (x1 - x0) * i as f32 / n as f32;
+        let tw = 0.35 + 0.65 * ((time * 2.6 + i as f32 * 1.7).sin() * 0.5 + 0.5);
+        p.circle_filled(pos2(x, pill.top() + 3.0), 1.7, COLORS[i % 4].gamma_multiply(tw * alpha));
     }
 }
 
@@ -542,7 +601,11 @@ impl IslandApp {
                     self.last_pos = None;
                 }
             }
-            "theme" => self.cfg.theme = if val == "light" { Theme::Light } else { Theme::Dark },
+            "theme" => {
+                if let Some(t) = Theme::from_key(val) {
+                    self.cfg.theme = t;
+                }
+            }
             "accent" => {
                 if let Some(a) = Accent::ALL.into_iter().find(|a| a.key() == val) {
                     self.cfg.accent = a;
@@ -667,6 +730,11 @@ impl eframe::App for IslandApp {
         // 1px de folga: evita franjas claras do antialiasing na borda da janela transparente
         let pill_rect = rect.shrink(1.0);
         painter.rect_filled(pill_rect, CornerRadius::same(radius), pal.bg);
+
+        let natal = self.cfg.theme == Theme::Natal;
+        if natal && m < 0.99 {
+            xmas_lights(&painter, pill_rect, radius as f32, ctx.input(|i| i.time) as f32, 1.0 - m);
+        }
 
         // modo ocioso: a faixa fina leva a cor do pior limite
         if m > 0.01 {
@@ -944,6 +1012,9 @@ impl eframe::App for IslandApp {
         }
 
         // ----- quando redesenhar -----
+        if natal && m < 0.99 {
+            ctx.request_repaint_after(Duration::from_millis(120)); // luzinhas piscando
+        }
         let animating = (t > 0.0 && t < 1.0) || (m > 0.0 && m < 1.0);
         if animating || lvl >= 2 {
             ctx.request_repaint_after(Duration::from_millis(33));

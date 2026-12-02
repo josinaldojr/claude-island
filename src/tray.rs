@@ -44,7 +44,7 @@ fn checked(id: &str, cfg: &Config, autostart: bool, hidden: bool) -> Option<bool
     Some(match kind {
         "dock" => cfg.position.key() == val,
         "monitor" => val.parse::<usize>().ok()? == cfg.monitor,
-        "theme" => (cfg.theme == Theme::Dark) == (val == "dark"),
+        "theme" => cfg.theme.key() == val,
         "accent" => cfg.accent.key() == val,
         "autohide" => cfg.auto_hide,
         "notify" => cfg.notifications,
@@ -87,8 +87,9 @@ impl Tray {
         }
 
         let theme = Submenu::new("Tema", true);
-        theme.append(&check("theme:dark".into(), "Escuro")).ok()?;
-        theme.append(&check("theme:light".into(), "Claro")).ok()?;
+        for t in Theme::ALL {
+            theme.append(&check(format!("theme:{}", t.key()), t.label())).ok()?;
+        }
         menu.append(&theme).ok()?;
 
         let accent = Submenu::new("Cor de destaque", true);

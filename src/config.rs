@@ -76,6 +76,51 @@ pub struct FreePos {
 pub enum Theme {
     Dark,
     Light,
+    Midnight,
+    Dracula,
+    Nord,
+    Solarized,
+    Natal,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 7] = [
+        Theme::Dark,
+        Theme::Light,
+        Theme::Midnight,
+        Theme::Dracula,
+        Theme::Nord,
+        Theme::Solarized,
+        Theme::Natal,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+            Theme::Midnight => "midnight",
+            Theme::Dracula => "dracula",
+            Theme::Nord => "nord",
+            Theme::Solarized => "solarized",
+            Theme::Natal => "natal",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::Dark => "Escuro",
+            Theme::Light => "Claro",
+            Theme::Midnight => "Meia-noite",
+            Theme::Dracula => "Dracula",
+            Theme::Nord => "Nord",
+            Theme::Solarized => "Solarized",
+            Theme::Natal => "Natal 🎄",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Theme> {
+        Theme::ALL.into_iter().find(|t| t.key() == k)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
