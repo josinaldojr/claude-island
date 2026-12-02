@@ -131,6 +131,164 @@ fn xmas_lights(p: &egui::Painter, pill: Rect, radius: f32, time: f32, alpha: f32
     }
 }
 
+// ---------- Papai Noel em pixel art (tema Natal) ----------
+const SLEIGH: [&str; 8] = [
+    ".........w......",
+    "........rrr.....",
+    "........sss.....",
+    "....gg..www.....",
+    "...gggg.rrrr....",
+    "RRRRRRRRRRRRRRR.",
+    ".RRRRRRRRRRRRRRy",
+    "yyyyyyyyyyyyyyyy",
+];
+
+/// Rena virada para a direita; as 2 colunas da esquerda são as rédeas.
+fn reindeer_rows(frame: usize, rudolph: bool) -> Vec<String> {
+    let legs: [&str; 2] = if frame == 0 { [".bb...bb...", ".b.....b..."] } else { ["..b.b.b....", "..b.b.b...."] };
+    let body = [
+        ".......a.a.",
+        ".......aaa.",
+        if rudolph { "......bbbbN" } else { "......bbbbk" },
+        ".bbbbbbbbb.",
+        ".bbbbbbb...",
+        ".bbbbbbb...",
+        legs[0],
+        legs[1],
+    ];
+    body.iter()
+        .enumerate()
+        .map(|(i, r)| format!("{}{}", if i == 3 { "yy" } else { ".." }, r))
+        .collect()
+}
+
+fn sprite_color(ch: char) -> Option<Color32> {
+    Some(match ch {
+        'b' => Color32::from_rgb(156, 102, 62),
+        'a' => Color32::from_rgb(226, 205, 160),
+        'N' => Color32::from_rgb(255, 70, 70),
+        'k' => Color32::from_rgb(60, 40, 30),
+        'w' => Color32::from_rgb(250, 250, 250),
+        'r' => Color32::from_rgb(222, 40, 48),
+        's' => Color32::from_rgb(255, 205, 170),
+        'R' => Color32::from_rgb(170, 28, 38),
+        'y' => Color32::from_rgb(255, 206, 70),
+        'g' => Color32::from_rgb(60, 170, 90),
+        _ => return None,
+    })
+}
+
+/// Desenha um sprite: `f` = direção da frente, `n` = direção do "para cima" (ambos eixos unitários).
+/// `anchor` é o centro da base do sprite.
+fn draw_sprite(mesh: &mut egui::Mesh, rows: &[String], anchor: Pos2, f: Vec2, n: Vec2, px: f32, ppp: f32, alpha: f32) {
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let cols = rows[0].chars().count() as f32;
+    let anchor = pos2(snap(anchor.x), snap(anchor.y));
+    for (cy, row) in rows.iter().enumerate() {
+        for (cx, ch) in row.chars().enumerate() {
+            let Some(col) = sprite_color(ch) else { continue };
+            let fwd = (cx as f32 + 0.5 - cols / 2.0) * px;
+            let up = (rows.len() as f32 - cy as f32 - 0.5) * px;
+            let c = anchor + f * fwd + n * up;
+            let min = pos2(snap(c.x - px / 2.0), snap(c.y - px / 2.0));
+            // malha sem suavização: rect_filled "esmaece" retângulos de 1-2 px
+            mesh.add_colored_rect(Rect::from_min_size(min, vec2(px, px)), col.gamma_multiply(alpha));
+        }
+    }
+}
+
+fn pixel_size(ppp: f32) -> f32 {
+    (1.4 * ppp).round().max(1.0) / ppp
+}
+
+/// Horizontal: trenó + 3 renas (a da frente é o Rudolph) indo e voltando pela borda de baixo.
+/// Saem por uma ponta, somem um instante e voltam pela outra, em sentido contrário.
+fn santa_sleigh(p: &egui::Painter, pill: Rect, radius: f32, time: f64, ppp: f32, alpha: f32) {
+    let px = pixel_size(ppp);
+    let frame = ((time * 5.5) as i64 & 1) as usize;
+    let units: [Vec<String>; 4] = [
+        reindeer_rows(frame, true),
+        reindeer_rows(frame, false),
+        reindeer_rows(frame, false),
+        SLEIGH.iter().map(|s| s.to_string()).collect(),
+    ];
+    let train_len: f32 = units.iter().map(|r| r[0].chars().count() as f32 * px).sum();
+
+    // faixa por onde o comboio anda; as pontas ficam antes da curva do canto
+    let inset = radius * 0.7;
+    let lane = Rect::from_min_max(pos2(pill.left() + inset, pill.top()), pos2(pill.right() - inset, pill.bottom()));
+    let speed = 34.0_f64;
+    let dist = (lane.width() + train_len) as f64;
+    let leg_t = dist / speed + 0.9; // percurso + pausa invisível
+    let leg = (time / leg_t) as i64;
+    let u = (time - leg as f64 * leg_t) * speed;
+    if u > dist {
+        return;
+    }
+    let u = u as f32;
+    let right = leg % 2 == 0;
+    let (head_x, fx) = if right { (lane.left() + u, 1.0) } else { (lane.right() - u, -1.0) };
+    let (f, n) = (vec2(fx, 0.0), vec2(0.0, -1.0));
+    let y = pill.bottom() - 3.0;
+
+    let mut mesh = egui::Mesh::default();
+    let mut behind = 0.0_f32;
+    for rows in &units {
+        let cols = rows[0].chars().count() as f32;
+        let cx = head_x - fx * (behind + cols / 2.0) * px;
+        behind += cols;
+        draw_sprite(&mut mesh, rows, pos2(cx, y), f, n, px, ppp, alpha);
+    }
+    p.with_clip_rect(lane).add(Shape::mesh(mesh));
+}
+
+/// Vertical: só o Papai Noel, subindo por uma chaminé de tijolos na lateral da pílula.
+fn santa_chimney(p: &egui::Painter, pill: Rect, radius: f32, time: f64, ppp: f32, alpha: f32) {
+    let px = pixel_size(ppp);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let frame = ((time * 4.0) as i64 & 1) as usize;
+    let (a, b) = if frame == 0 { ("..kk.....", "......kk.") } else { (".....kk..", ".kk......") };
+    let santa: Vec<String> = [
+        "....w....", "...rrr...", "..wwwww..", "s..sss..s", "r.wwwww.r", ".rrrrrrr.", "..rkkkr..", "..rrrrr..", a, b,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    // a chaminé: faixa de tijolos na borda esquerda
+    let w = 11.0 * px;
+    let margin = radius * 0.55;
+    let x0 = snap(pill.left() + 3.0);
+    let lane = Rect::from_min_max(pos2(x0, pill.top() + margin), pos2(x0 + w, pill.bottom() - margin));
+    let clip = p.with_clip_rect(lane);
+    let mut mesh = egui::Mesh::default();
+    mesh.add_colored_rect(lane, Color32::from_rgb(70, 34, 30).gamma_multiply(alpha));
+    let (bw, bh) = (5.0 * px, 2.0 * px);
+    let mut row = 0;
+    let mut y = lane.top();
+    while y < lane.bottom() {
+        let shift = if row % 2 == 0 { 0.0 } else { 3.0 * px };
+        let mut x = lane.left() - shift;
+        while x < lane.right() {
+            let r = Rect::from_min_size(pos2(snap(x), snap(y)), vec2(bw, bh));
+            mesh.add_colored_rect(r, Color32::from_rgb(158, 66, 54).gamma_multiply(alpha));
+            x += bw + px;
+        }
+        y += bh + px;
+        row += 1;
+    }
+
+    // Noel sobe da boca da chaminé (embaixo) até sair pelo topo; recomeça após uma pausa
+    let speed = 22.0_f64;
+    let h = santa.len() as f32 * px;
+    let dist = (lane.height() + h) as f64;
+    let cycle = dist / speed + 0.8;
+    let u = ((time % cycle) * speed).min(dist) as f32;
+    let anchor = pos2(lane.center().x, lane.bottom() + h - u);
+    draw_sprite(&mut mesh, &santa, anchor, vec2(1.0, 0.0), vec2(0.0, -1.0), px, ppp, alpha);
+    clip.add(Shape::mesh(mesh));
+}
+
 /// Curva de mola: passa um pouco do alvo e assenta (ease-out-back).
 fn spring(t: f32) -> f32 {
     const C1: f32 = 1.7;
@@ -746,6 +904,15 @@ impl eframe::App for IslandApp {
         if natal && m < 0.99 {
             xmas_lights(&painter, pill_rect, radius as f32, ctx.input(|i| i.time) as f32, 1.0 - m);
         }
+        // trenó e renas só quando há altura suficiente (some na faixa fina)
+        if natal && m < 0.5 {
+            let (t, r, a) = (ctx.input(|i| i.time), radius as f32, 1.0 - m * 2.0);
+            if pill_rect.width() < pill_rect.height() * 0.6 {
+                santa_chimney(&painter, pill_rect, r, t, ppp, a);
+            } else {
+                santa_sleigh(&painter, pill_rect, r, t, ppp, a);
+            }
+        }
 
         // modo ocioso: a faixa fina leva a cor do pior limite
         if m > 0.01 {
@@ -1034,7 +1201,7 @@ impl eframe::App for IslandApp {
 
         // ----- quando redesenhar -----
         if natal && m < 0.99 {
-            ctx.request_repaint_after(Duration::from_millis(120)); // luzinhas piscando
+            ctx.request_repaint_after(Duration::from_millis(50)); // luzinhas piscando + trenó andando
         }
         let animating = (t > 0.0 && t < 1.0) || (m > 0.0 && m < 1.0);
         if animating || lvl >= 2 {
