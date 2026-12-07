@@ -9,7 +9,8 @@ mostra quanto você já usou do Claude Code: a janela de **5 horas** e o limite
 - **Expandida** (passe o mouse): barras de progresso, quando cada limite reinicia
   (com contagem regressiva em segundos na reta final), mini-gráfico do histórico,
   **projeção** ("no ritmo atual, esgota 15:20") e, se o seu plano tiver, o
-  semanal por modelo (Opus/Sonnet).
+  semanal por modelo (Opus/Sonnet). Também lista a **janela de contexto** de cada
+  sessão aberta do Claude Code (até 4): projeto, % usada e tokens.
 - **Alertas:** ao cruzar **80%** e **95%** chega uma notificação do sistema
   (Windows / macOS); a borda fica âmbar (≥ 80%) e vermelha pulsante (≥ 95%).
 - Cores: verde < 50%, âmbar < 80%, vermelho ≥ 80%.
@@ -29,7 +30,7 @@ mostra quanto você já usou do Claude Code: a janela de **5 horas** e o limite
 ### Ícone na bandeja / barra de menus
 
 Clique esquerdo expande/recolhe; clique direito abre o menu: ocultar a ilha,
-atualizar, **posição**, **monitor**, **tema** (escuro/claro), **cor de destaque**,
+atualizar, **posição**, **monitor**, **tema** (Escuro, Claro, Meia-noite, Dracula, Nord, Solarized e Natal 🎄), **cor de destaque**,
 **ocultar quando ocioso** (vira uma faixa fina que expande ao passar o mouse),
 notificações, **iniciar com o sistema** (Windows/macOS) e sair.
 
@@ -90,6 +91,9 @@ Notas:
 - Se o servidor limitar as consultas (HTTP 429), o app espera mais (respeita o
   `Retry-After` e dobra o intervalo, até 15 min) e mostra a última leitura salva.
 - "Em uso" vem de olhar se alguma conversa em `~/.claude/projects` foi escrita no último minuto.
+- **Contexto por sessão:** lido do `usage` da última resposta de cada conversa
+  (input + cache lido + cache criado). "Aberta" = arquivo escrito nos últimos 30 min.
+  O limite é 200k tokens, ou 1M se o modelo for `[1m]` ou o uso já passou de 200k.
 
 > Esse endpoint não é documentado oficialmente e pode mudar. Se mudar, o app
 > mostra "Formato de resposta mudou" em vez de quebrar.
@@ -105,7 +109,7 @@ O `config.toml` é criado ao mudar algo pelo menu ou arrastando a ilha. Exemplo 
 ```toml
 position = "top-center"   # top-left | top-center | top-right | side-left | side-right | free
 monitor = 0               # 0 = principal
-theme = "dark"            # dark | light
+theme = "dark"            # dark | light | midnight | dracula | nord | solarized | natal
 accent = "claude"         # claude | blue | green | purple | pink
 interval = 60             # segundos entre consultas (mínimo 30)
 notifications = true
@@ -135,5 +139,6 @@ e na projeção) e `usage-cache.json` (última resposta boa).
 - `src/config.rs` — `config.toml` (caminhos nativos de Windows e macOS).
 - `src/tray.rs` — ícone e menu da bandeja / barra de menus.
 - `src/history.rs` — histórico em disco, gráfico e projeção de consumo.
+- `src/sessions.rs` — janela de contexto das sessões abertas.
 - `src/activity.rs` — detecta se o Claude Code está em uso.
 - `src/sys.rs` — integrações nativas de Windows (DWM, Win32, toast, Registro) e macOS (AppKit, Notification Center, LaunchAgent).

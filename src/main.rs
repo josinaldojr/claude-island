@@ -8,6 +8,7 @@ mod history;
 mod lessons;
 mod memory;
 mod review;
+mod sessions;
 mod sys;
 mod tray;
 mod usage;
@@ -36,7 +37,9 @@ const MINI_V: Vec2 = vec2(8.0, 96.0);
 const EXPANDED: Vec2 = vec2(380.0, 292.0);
 const MARGIN: f32 = 8.0;
 const SNAP: f32 = 56.0; // distância de encaixe magnético ao arrastar
-const ANIM_SECS: f32 = 0.22;
+const ANIM_SECS: f32 = 0.36;
+const CTX_HEADER_H: f32 = 22.0; // título da seção "Contexto"
+const CTX_ROW_H: f32 = 19.0;
 
 const AMBER: Color32 = Color32::from_rgb(255, 159, 10);
 
@@ -53,22 +56,64 @@ struct Pal {
 fn palette(theme: Theme, accent: Accent) -> Pal {
     let [r, g, b] = accent.rgb();
     let accent = Color32::from_rgb(r, g, b);
+    let c = |r, g, b| Color32::from_rgb(r, g, b);
     match theme {
         Theme::Dark => Pal {
-            bg: Color32::from_rgb(0, 0, 0),
-            text: Color32::from_rgb(245, 245, 247),
-            dim: Color32::from_rgb(142, 142, 147),
-            track: Color32::from_rgb(44, 44, 46),
-            border: Color32::from_rgb(58, 58, 60),
+            bg: c(0, 0, 0),
+            text: c(245, 245, 247),
+            dim: c(142, 142, 147),
+            track: c(44, 44, 46),
+            border: c(58, 58, 60),
             accent,
         },
         Theme::Light => Pal {
-            bg: Color32::from_rgb(250, 250, 252),
-            text: Color32::from_rgb(28, 28, 30),
-            dim: Color32::from_rgb(110, 110, 116),
-            track: Color32::from_rgb(222, 222, 226),
-            border: Color32::from_rgb(200, 200, 206),
+            bg: c(250, 250, 252),
+            text: c(28, 28, 30),
+            dim: c(110, 110, 116),
+            track: c(222, 222, 226),
+            border: c(200, 200, 206),
             accent,
+        },
+        Theme::Midnight => Pal {
+            bg: c(10, 14, 30),
+            text: c(232, 236, 255),
+            dim: c(125, 135, 170),
+            track: c(30, 38, 70),
+            border: c(45, 55, 95),
+            accent,
+        },
+        Theme::Dracula => Pal {
+            bg: c(40, 42, 54),
+            text: c(248, 248, 242),
+            dim: c(160, 164, 190),
+            track: c(68, 71, 90),
+            border: c(98, 114, 164),
+            accent,
+        },
+        Theme::Nord => Pal {
+            bg: c(46, 52, 64),
+            text: c(236, 239, 244),
+            dim: c(129, 142, 164),
+            track: c(67, 76, 94),
+            border: c(76, 86, 106),
+            accent,
+        },
+        Theme::Solarized => Pal {
+            bg: c(0, 43, 54),
+            text: c(238, 232, 213),
+            dim: c(131, 148, 150),
+            track: c(7, 54, 66),
+            border: c(88, 110, 117),
+            accent,
+        },
+        // verde-pinheiro com destaque vermelho (ignora a cor de destaque escolhida)
+        Theme::Natal => Pal {
+            bg: c(12, 43, 27),
+            text: c(255, 248, 235),
+            dim: c(168, 196, 172),
+            track: c(30, 70, 48),
+            border: c(150, 40, 45),
+            accent: c(230, 57, 70),
         },
     }
 }
@@ -76,6 +121,188 @@ fn palette(theme: Theme, accent: Accent) -> Pal {
 /// Vermelho para segredos/injeção; âmbar para o resto.
 fn mem_color(errors: usize) -> Color32 {
     if errors > 0 { Color32::from_rgb(255, 69, 58) } else { AMBER }
+}
+
+/// Fileira de luzinhas piscando na borda superior (tema Natal).
+fn xmas_lights(p: &egui::Painter, pill: Rect, radius: f32, time: f32, alpha: f32) {
+    const COLORS: [Color32; 4] = [
+        Color32::from_rgb(230, 57, 70),
+        Color32::from_rgb(48, 209, 88),
+        Color32::from_rgb(255, 214, 10),
+        Color32::from_rgb(100, 180, 255),
+    ];
+    let (x0, x1) = (pill.left() + radius.max(10.0), pill.right() - radius.max(10.0));
+    let n = (((x1 - x0) / 16.0) as usize).max(2);
+    for i in 0..=n {
+        let x = x0 + (x1 - x0) * i as f32 / n as f32;
+        let tw = 0.35 + 0.65 * ((time * 2.6 + i as f32 * 1.7).sin() * 0.5 + 0.5);
+        p.circle_filled(pos2(x, pill.top() + 3.0), 1.7, COLORS[i % 4].gamma_multiply(tw * alpha));
+    }
+}
+
+// ---------- Papai Noel em pixel art (tema Natal) ----------
+const SLEIGH: [&str; 8] = [
+    ".........w......",
+    "........rrr.....",
+    "........sss.....",
+    "....gg..www.....",
+    "...gggg.rrrr....",
+    "RRRRRRRRRRRRRRR.",
+    ".RRRRRRRRRRRRRRy",
+    "yyyyyyyyyyyyyyyy",
+];
+
+/// Rena virada para a direita; as 2 colunas da esquerda são as rédeas.
+fn reindeer_rows(frame: usize, rudolph: bool) -> Vec<String> {
+    let legs: [&str; 2] = if frame == 0 { [".bb...bb...", ".b.....b..."] } else { ["..b.b.b....", "..b.b.b...."] };
+    let body = [
+        ".......a.a.",
+        ".......aaa.",
+        if rudolph { "......bbbbN" } else { "......bbbbk" },
+        ".bbbbbbbbb.",
+        ".bbbbbbb...",
+        ".bbbbbbb...",
+        legs[0],
+        legs[1],
+    ];
+    body.iter()
+        .enumerate()
+        .map(|(i, r)| format!("{}{}", if i == 3 { "yy" } else { ".." }, r))
+        .collect()
+}
+
+fn sprite_color(ch: char) -> Option<Color32> {
+    Some(match ch {
+        'b' => Color32::from_rgb(156, 102, 62),
+        'a' => Color32::from_rgb(226, 205, 160),
+        'N' => Color32::from_rgb(255, 70, 70),
+        'k' => Color32::from_rgb(60, 40, 30),
+        'w' => Color32::from_rgb(250, 250, 250),
+        'r' => Color32::from_rgb(222, 40, 48),
+        's' => Color32::from_rgb(255, 205, 170),
+        'R' => Color32::from_rgb(170, 28, 38),
+        'y' => Color32::from_rgb(255, 206, 70),
+        'g' => Color32::from_rgb(60, 170, 90),
+        _ => return None,
+    })
+}
+
+/// Desenha um sprite: `f` = direção da frente, `n` = direção do "para cima" (ambos eixos unitários).
+/// `anchor` é o centro da base do sprite.
+fn draw_sprite(mesh: &mut egui::Mesh, rows: &[String], anchor: Pos2, f: Vec2, n: Vec2, px: f32, ppp: f32, alpha: f32) {
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let cols = rows[0].chars().count() as f32;
+    let anchor = pos2(snap(anchor.x), snap(anchor.y));
+    for (cy, row) in rows.iter().enumerate() {
+        for (cx, ch) in row.chars().enumerate() {
+            let Some(col) = sprite_color(ch) else { continue };
+            let fwd = (cx as f32 + 0.5 - cols / 2.0) * px;
+            let up = (rows.len() as f32 - cy as f32 - 0.5) * px;
+            let c = anchor + f * fwd + n * up;
+            let min = pos2(snap(c.x - px / 2.0), snap(c.y - px / 2.0));
+            // malha sem suavização: rect_filled "esmaece" retângulos de 1-2 px
+            mesh.add_colored_rect(Rect::from_min_size(min, vec2(px, px)), col.gamma_multiply(alpha));
+        }
+    }
+}
+
+fn pixel_size(ppp: f32) -> f32 {
+    (1.4 * ppp).round().max(1.0) / ppp
+}
+
+/// Horizontal: trenó + 3 renas (a da frente é o Rudolph) indo e voltando pela borda de baixo.
+/// Saem por uma ponta, somem um instante e voltam pela outra, em sentido contrário.
+fn santa_sleigh(p: &egui::Painter, pill: Rect, radius: f32, time: f64, ppp: f32, alpha: f32) {
+    let px = pixel_size(ppp);
+    let frame = ((time * 5.5) as i64 & 1) as usize;
+    let units: [Vec<String>; 4] = [
+        reindeer_rows(frame, true),
+        reindeer_rows(frame, false),
+        reindeer_rows(frame, false),
+        SLEIGH.iter().map(|s| s.to_string()).collect(),
+    ];
+    let train_len: f32 = units.iter().map(|r| r[0].chars().count() as f32 * px).sum();
+
+    // faixa por onde o comboio anda; as pontas ficam antes da curva do canto
+    let inset = radius * 0.7;
+    let lane = Rect::from_min_max(pos2(pill.left() + inset, pill.top()), pos2(pill.right() - inset, pill.bottom()));
+    let speed = 34.0_f64;
+    let dist = (lane.width() + train_len) as f64;
+    let leg_t = dist / speed + 0.9; // percurso + pausa invisível
+    let leg = (time / leg_t) as i64;
+    let u = (time - leg as f64 * leg_t) * speed;
+    if u > dist {
+        return;
+    }
+    let u = u as f32;
+    let right = leg % 2 == 0;
+    let (head_x, fx) = if right { (lane.left() + u, 1.0) } else { (lane.right() - u, -1.0) };
+    let (f, n) = (vec2(fx, 0.0), vec2(0.0, -1.0));
+    let y = pill.bottom() - 3.0;
+
+    let mut mesh = egui::Mesh::default();
+    let mut behind = 0.0_f32;
+    for rows in &units {
+        let cols = rows[0].chars().count() as f32;
+        let cx = head_x - fx * (behind + cols / 2.0) * px;
+        behind += cols;
+        draw_sprite(&mut mesh, rows, pos2(cx, y), f, n, px, ppp, alpha);
+    }
+    p.with_clip_rect(lane).add(Shape::mesh(mesh));
+}
+
+/// Vertical: só o Papai Noel, subindo por uma chaminé de tijolos na lateral da pílula.
+fn santa_chimney(p: &egui::Painter, pill: Rect, radius: f32, time: f64, ppp: f32, alpha: f32) {
+    let px = pixel_size(ppp);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let frame = ((time * 4.0) as i64 & 1) as usize;
+    let (a, b) = if frame == 0 { ("..kk.....", "......kk.") } else { (".....kk..", ".kk......") };
+    let santa: Vec<String> = [
+        "....w....", "...rrr...", "..wwwww..", "s..sss..s", "r.wwwww.r", ".rrrrrrr.", "..rkkkr..", "..rrrrr..", a, b,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    // a chaminé: faixa de tijolos na borda esquerda
+    let w = 11.0 * px;
+    let margin = radius * 0.55;
+    let x0 = snap(pill.left() + 3.0);
+    let lane = Rect::from_min_max(pos2(x0, pill.top() + margin), pos2(x0 + w, pill.bottom() - margin));
+    let clip = p.with_clip_rect(lane);
+    let mut mesh = egui::Mesh::default();
+    mesh.add_colored_rect(lane, Color32::from_rgb(40, 38, 30).gamma_multiply(alpha * 0.5));
+    let (bw, bh) = (5.0 * px, 2.0 * px);
+    let mut row = 0;
+    let mut y = lane.top();
+    while y < lane.bottom() {
+        let shift = if row % 2 == 0 { 0.0 } else { 3.0 * px };
+        let mut x = lane.left() - shift;
+        while x < lane.right() {
+            let r = Rect::from_min_size(pos2(snap(x), snap(y)), vec2(bw, bh));
+            mesh.add_colored_rect(r, Color32::from_rgb(110, 56, 46).gamma_multiply(alpha * 0.45));
+            x += bw + px;
+        }
+        y += bh + px;
+        row += 1;
+    }
+
+    // Noel sobe da boca da chaminé (embaixo) até sair pelo topo; recomeça após uma pausa
+    let speed = 22.0_f64;
+    let h = santa.len() as f32 * px;
+    let dist = (lane.height() + h) as f64;
+    let cycle = dist / speed + 0.8;
+    let u = ((time % cycle) * speed).min(dist) as f32;
+    let anchor = pos2(lane.center().x, lane.bottom() + h - u);
+    draw_sprite(&mut mesh, &santa, anchor, vec2(1.0, 0.0), vec2(0.0, -1.0), px, ppp, alpha);
+    clip.add(Shape::mesh(mesh));
+}
+
+/// Curva de mola: passa um pouco do alvo e assenta (ease-out-back).
+fn spring(t: f32) -> f32 {
+    const C1: f32 = 1.7;
+    let u = t - 1.0;
+    1.0 + (C1 + 1.0) * u * u * u + C1 * u * u
 }
 
 fn level_color(p: f32) -> Color32 {
@@ -129,6 +356,7 @@ struct IslandApp {
     autostart: bool,
     monitors: Vec<sys::MonitorArea>,
     activity: Arc<AtomicBool>,
+    sessions: sessions::Shared,
     ev_rx: Receiver<Ev>,
     tray: Option<tray::Tray>,
     _hotkey: Option<GlobalHotKeyManager>,
@@ -567,7 +795,11 @@ impl IslandApp {
                     self.last_pos = None;
                 }
             }
-            "theme" => self.cfg.theme = if val == "light" { Theme::Light } else { Theme::Dark },
+            "theme" => {
+                if let Some(t) = Theme::from_key(val) {
+                    self.cfg.theme = t;
+                }
+            }
             "accent" => {
                 if let Some(a) = Accent::ALL.into_iter().find(|a| a.key() == val) {
                     self.cfg.accent = a;
@@ -638,14 +870,23 @@ impl eframe::App for IslandApp {
         });
         let hovered = !self.hidden && (ctx.input(|i| i.pointer.hover_pos().is_some()) || over_window);
         let t = ctx.animate_bool_with_time(Id::unique("expand"), hovered || self.pinned, ANIM_SECS);
-        let ease = 1.0 - (1.0 - t).powi(3); // ease-out cúbico
+        // expande com mola (passa um pouco do tamanho e assenta); recolhe suave, sem ricochete
+        let ease = if hovered || self.pinned { spring(t) } else { 1.0 - (1.0 - t).powi(3) };
+        let ease_c = ease.min(1.0);
+        // entrada em cascata: cada bloco do conteúdo aparece (e desliza) um pouco depois do anterior
+        let stage = |i: f32| ((ease_c - (0.28 + i * 0.1)) / 0.3).clamp(0.0, 1.0);
         let want_mini = self.cfg.auto_hide && !hovered && !self.pinned && lvl == 0 && !self.hidden;
         let m = ctx.animate_bool_with_time(Id::unique("mini"), want_mini, 0.25);
 
         let compact = if vertical { COMPACT_V } else { COMPACT };
         let mini = if vertical { MINI_V } else { MINI_H };
         let base = compact + (mini - compact) * m;
-        let mut size = base + (EXPANDED - base) * ease;
+        let ctx_sessions = self.sessions.lock().unwrap().clone();
+        let mut expanded = EXPANDED;
+        if !ctx_sessions.is_empty() {
+            expanded.y += CTX_HEADER_H + CTX_ROW_H * ctx_sessions.len() as f32;
+        }
+        let mut size = base + (expanded - base) * ease;
         if self.hidden {
             size = vec2(1.0, 1.0);
         }
@@ -679,7 +920,7 @@ impl eframe::App for IslandApp {
         let p7 = ctx.animate_value_with_time(Id::unique("p7"), raw7, 0.6);
 
         // histórico + projeção só quando o conteúdo expandido está visível
-        let a = ((ease - 0.55) / 0.45).clamp(0.0, 1.0);
+        let a = stage(0.0);
         let mut series5 = Vec::new();
         let mut series7 = Vec::new();
         let (mut proj5, mut proj7) = (Projection::Unknown, Projection::Unknown);
@@ -697,10 +938,24 @@ impl eframe::App for IslandApp {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
         let painter = ui.painter_at(rect);
         let base_r = base.x.min(base.y) / 2.0;
-        let radius = (base_r + (26.0 - base_r) * ease) as u8;
+        let radius = (base_r + (26.0 - base_r) * ease_c) as u8;
         // 1px de folga: evita franjas claras do antialiasing na borda da janela transparente
         let pill_rect = rect.shrink(1.0);
         painter.rect_filled(pill_rect, CornerRadius::same(radius), pal.bg);
+
+        let natal = self.cfg.theme == Theme::Natal;
+        if natal && m < 0.99 {
+            xmas_lights(&painter, pill_rect, radius as f32, ctx.input(|i| i.time) as f32, 1.0 - m);
+        }
+        // trenó e renas só quando há altura suficiente (some na faixa fina)
+        if natal && m < 0.5 {
+            let (t, r, a) = (ctx.input(|i| i.time), radius as f32, 1.0 - m * 2.0);
+            if pill_rect.width() < pill_rect.height() * 0.6 {
+                santa_chimney(&painter, pill_rect, r, t, ppp, a);
+            } else {
+                santa_sleigh(&painter, pill_rect, r, t, ppp, a);
+            }
+        }
 
         // modo ocioso: a faixa fina leva a cor do pior limite
         if m > 0.01 {
@@ -816,7 +1071,8 @@ impl eframe::App for IslandApp {
         if a > 0.0 {
             let l = rect.left() + 22.0;
             let r = rect.right() - 22.0;
-            let mut y = 24.0;
+            let slide = |a: f32| 8.0 * (1.0 - a) * (1.0 - a);
+            let mut y = 24.0 + slide(a);
 
             spark(&painter, pos2(l + 6.0, y), 6.0, pal.accent.gamma_multiply(a));
             painter.text(pos2(l + 20.0, y), Align2::LEFT_CENTER, "Claude Code", FontId::proportional(14.0), pal.text.gamma_multiply(a));
@@ -834,12 +1090,18 @@ impl eframe::App for IslandApp {
             };
             let status_col = if error.is_some() { AMBER } else { pal.dim };
             painter.text(pos2(r, y), Align2::RIGHT_CENTER, status, small.clone(), status_col.gamma_multiply(a));
-            y += 24.0;
+            y += 24.0 - slide(a);
 
-            for (title, win, pct, weekly, series, proj, span) in [
+            for (idx, (title, win, pct, weekly, series, proj, span)) in [
                 ("Sessão · 5 horas", &five, p5, false, &series5, proj5, 5 * 3600),
                 ("Semana · 7 dias", &week, p7, true, &series7, proj7, 7 * 86400),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let a = stage(1.0 + idx as f32);
+                let dy = slide(a);
+                y += dy;
                 let col = level_color(pct);
                 painter.text(pos2(l, y + 9.0), Align2::LEFT_CENTER, title, body.clone(), pal.text.gamma_multiply(a));
                 painter.text(
@@ -850,7 +1112,7 @@ impl eframe::App for IslandApp {
                     col.gamma_multiply(a),
                 );
                 y += 24.0;
-                bar(&painter, Rect::from_min_max(pos2(l, y), pos2(r, y + 6.0)), pct, col.gamma_multiply(a), pal.track);
+                bar(&painter, Rect::from_min_max(pos2(l, y), pos2(r, y + 6.0)), pct, col.gamma_multiply(a), pal.track.gamma_multiply(a));
                 y += 16.0;
 
                 // reinício (destacado na reta final) + gráfico do histórico
@@ -875,10 +1137,12 @@ impl eframe::App for IslandApp {
                 // projeção de consumo
                 let (txt, pc) = projection_text(proj, weekly, now);
                 painter.text(pos2(l, y), Align2::LEFT_CENTER, txt, small.clone(), pc.unwrap_or(pal.dim).gamma_multiply(a * 0.9));
-                y += 19.0;
+                y += 19.0 - dy;
             }
 
-            // limites por modelo (se o plano tiver)
+            // limites por modelo (se o plano tiver) + contexto: 4º bloco da cascata
+            let a = stage(3.0);
+            y += slide(a);
             let mut extras = Vec::new();
             if let Some(u) = &usage {
                 if let Some(w) = &u.seven_day_opus {
@@ -931,8 +1195,43 @@ impl eframe::App for IslandApp {
                 }
             }
 
+            // janela de contexto de cada sessão aberta
+            if !ctx_sessions.is_empty() {
+                let top = y + if extras.is_empty() { 0.0 } else { 22.0 };
+                painter.text(pos2(l, top), Align2::LEFT_CENTER, "Contexto · sessões abertas", small.clone(), pal.dim.gamma_multiply(a));
+                let mut ry = top + CTX_HEADER_H - 4.0;
+                for s in &ctx_sessions {
+                    let pct = s.percent();
+                    let col = level_color(pct);
+                    let mut name = s.name.clone();
+                    if name.chars().count() > 15 {
+                        name = name.chars().take(14).collect::<String>() + "…";
+                    }
+                    if s.active {
+                        painter.circle_filled(pos2(l + 3.0, ry), 2.5, green.gamma_multiply(a * dot_alpha));
+                    }
+                    painter.text(pos2(l + 11.0, ry), Align2::LEFT_CENTER, name, small.clone(), pal.text.gamma_multiply(a));
+                    painter.text(
+                        pos2(r, ry),
+                        Align2::RIGHT_CENTER,
+                        format!("{:.0}% · {}", pct, sessions::fmt_tokens(s.used)),
+                        small.clone(),
+                        col.gamma_multiply(a),
+                    );
+                    bar(
+                        &painter,
+                        Rect::from_min_max(pos2(l + 118.0, ry - 2.5), pos2(r - 86.0, ry + 2.5)),
+                        pct,
+                        col.gamma_multiply(a),
+                        pal.track.gamma_multiply(a),
+                    );
+                    ry += CTX_ROW_H;
+                }
+            }
+
             // separador + rodapé: seletor de posição e ações
-            let fy = rect.bottom() - 20.0;
+            let a = stage(4.0);
+            let fy = rect.bottom() - 20.0 + slide(a);
             painter.line_segment(
                 [pos2(l, fy - 16.0), pos2(r, fy - 16.0)],
                 Stroke::new(1.0, pal.border.gamma_multiply(a * 0.7)),
@@ -983,6 +1282,9 @@ impl eframe::App for IslandApp {
         }
 
         // ----- quando redesenhar -----
+        if natal && m < 0.99 {
+            ctx.request_repaint_after(Duration::from_millis(50)); // luzinhas piscando + trenó andando
+        }
         let animating = (t > 0.0 && t < 1.0) || (m > 0.0 && m < 1.0);
         if animating || lvl >= 2 {
             ctx.request_repaint_after(Duration::from_millis(33));
@@ -1052,6 +1354,7 @@ fn main() -> eframe::Result {
                     sys::notify("Claude Island: memória", &format!("{errors} problema(s) grave(s) nas memórias do Claude"));
                 }
             });
+            let sessions = sessions::spawn(ctx.clone());
 
             // eventos da bandeja e do atalho global chegam por um único canal
             let (ev_tx, ev_rx) = mpsc::channel::<Ev>();
@@ -1090,6 +1393,7 @@ fn main() -> eframe::Result {
                 autostart,
                 monitors,
                 activity,
+                sessions,
                 ev_rx,
                 tray,
                 _hotkey: hotkey,
@@ -1100,4 +1404,17 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spring;
+
+    #[test]
+    fn spring_overshoots_then_settles() {
+        assert!(spring(0.0).abs() < 1e-6);
+        assert!((spring(1.0) - 1.0).abs() < 1e-6);
+        let peak = (0..=100).map(|i| spring(i as f32 / 100.0)).fold(0.0, f32::max);
+        assert!(peak > 1.03 && peak < 1.15, "pico {peak}");
+    }
 }
