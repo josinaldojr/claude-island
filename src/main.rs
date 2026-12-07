@@ -2,10 +2,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod activity;
+mod actions;
 mod config;
 mod history;
 mod lessons;
 mod memory;
+mod review;
 mod sys;
 mod tray;
 mod usage;
@@ -119,6 +121,7 @@ struct IslandApp {
     refresh_tx: Sender<()>,
     memory: Arc<Mutex<memory::Report>>,
     memory_tx: Sender<()>,
+    review: review::Review,
     cfg: Config,
     pal: Pal,
     pinned: bool,
@@ -532,6 +535,10 @@ impl IslandApp {
                 let _ = self.memory_tx.send(());
                 save = false;
             }
+            "review" => {
+                self.review.open = true;
+                save = false;
+            }
             "lessons" => {
                 if let Some(p) = memory::proposals_path().filter(|p| p.exists()) {
                     sys::open_path(&p);
@@ -594,6 +601,10 @@ impl eframe::App for IslandApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_events(&ctx);
+        if self.review.open {
+            let rep = self.memory.lock().unwrap().clone();
+            self.review.show(&ctx, &rep, &self.memory_tx);
+        }
         self.update_drag(&ctx);
 
         let pal = self.pal;
@@ -912,6 +923,14 @@ impl eframe::App for IslandApp {
                 painter.galley(pos2(l, ly - 7.0), galley, col);
             }
 
+            // clicar no resumo de memória/lição abre a revisão
+            if self.cfg.memory_audit {
+                let hit = Rect::from_min_max(pos2(l, rect.bottom() - 70.0), pos2(r, rect.bottom() - 37.0));
+                if ui.interact(hit, Id::unique("review_open"), Sense::click()).clicked() {
+                    self.review.open = true;
+                }
+            }
+
             // separador + rodapé: seletor de posição e ações
             let fy = rect.bottom() - 20.0;
             painter.line_segment(
@@ -1063,6 +1082,7 @@ fn main() -> eframe::Result {
                 refresh_tx,
                 memory,
                 memory_tx,
+                review: review::Review::default(),
                 pal: palette(cfg.theme, cfg.accent),
                 cfg,
                 pinned: false,

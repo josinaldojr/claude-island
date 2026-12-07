@@ -269,26 +269,33 @@ pub fn cluster(project: &str, signals: &[Signal], memory_text: &str) -> Vec<Less
     out
 }
 
+/// Uma memória `feedback` completa para a lição. `how_to_apply` é o que o usuário escreveu.
+pub fn render_memory(l: &Lesson, how_to_apply: &str) -> String {
+    let when = DateTime::<Utc>::from_timestamp(l.last_seen, 0).map_or("?".to_string(), |d| d.format("%Y-%m-%d").to_string());
+    format!(
+        "---\nname: licao-{id}\ndescription: {desc}\nmetadata:\n  type: feedback\n  lesson_id: {id}\n  ocorrencias: {n}\n  sessoes: {ss}\n  ultima_vez: {when}\n---\n\n\
+         {kind} no projeto {proj}: `{ex}`\n\n**Why:** aconteceu {n}x em {ss} sessão(ões); a última em {when}.\n\n\
+         **How to apply:** {how}\n",
+        id = l.id,
+        desc = l.excerpt.replace('\n', " "),
+        n = l.count,
+        ss = l.sessions,
+        kind = l.kind.label(),
+        proj = l.project,
+        ex = l.excerpt.replace('`', "'"),
+        how = how_to_apply,
+    )
+}
+
 /// Proposta em markdown, no formato de memória do Claude (para revisão; nada é aplicado).
 pub fn render_proposals(lessons: &[Lesson]) -> String {
     let mut s = String::from(
-        "# Lições propostas pelo Claude Island\n\nRevise cada uma: preencha o campo \"How to apply\" e, se fizer sentido, \
-         mova para a pasta de memória como arquivo `feedback_*.md` mantendo `lesson_id`.\n",
+        "# Lições propostas pelo Claude Island\n\nRevise cada uma pela tela \"Revisar memória\" do Island, ou preencha o campo \
+         \"How to apply\" aqui e mova para a pasta de memória como `feedback_*.md`, mantendo `lesson_id`.\n\n",
     );
     for l in lessons {
-        let when = DateTime::<Utc>::from_timestamp(l.last_seen, 0).map_or("?".to_string(), |d| d.format("%Y-%m-%d").to_string());
-        s.push_str(&format!(
-            "\n---\nname: licao-{id}\ndescription: {desc}\nmetadata:\n  type: feedback\n  lesson_id: {id}\n  ocorrencias: {n}\n  sessoes: {ss}\n  ultima_vez: {when}\n---\n\n\
-             {kind} no projeto {proj}: `{ex}`\n\n**Why:** aconteceu {n}x em {ss} sessão(ões); a última em {when}.\n\n\
-             **How to apply:** <preencher: o que fazer diferente>\n",
-            id = l.id,
-            desc = l.excerpt.replace('\n', " "),
-            n = l.count,
-            ss = l.sessions,
-            kind = l.kind.label(),
-            proj = l.project,
-            ex = l.excerpt.replace('`', "'"),
-        ));
+        s.push_str(&render_memory(l, "<preencher: o que fazer diferente>"));
+        s.push_str("\n");
     }
     s
 }

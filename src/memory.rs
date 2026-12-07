@@ -62,7 +62,7 @@ impl Kind {
 pub struct Issue {
     pub project: String,
     pub file: String,
-    kind: Kind,
+    pub kind: Kind,
 }
 
 impl Issue {
@@ -84,6 +84,8 @@ pub struct Report {
     pub scanned: bool,
     /// lições de erro propostas (ainda não registradas na memória)
     pub lessons: Vec<Lesson>,
+    /// rótulo do projeto → pasta `memory/` (onde as ações de revisão escrevem)
+    pub dirs: HashMap<String, PathBuf>,
 }
 
 impl Report {
@@ -107,14 +109,14 @@ impl Report {
 
 // ---------- análise pura (testável) ----------
 
-struct Parsed<'a> {
-    name: Option<&'a str>,
-    description: Option<&'a str>,
+pub(crate) struct Parsed<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
     pub kind: Option<&'a str>,
-    body: &'a str,
+    pub body: &'a str,
 }
 
-fn parse(content: &str) -> Option<Parsed<'_>> {
+pub(crate) fn parse(content: &str) -> Option<Parsed<'_>> {
     let rest = content.strip_prefix("---\n").or_else(|| content.strip_prefix("---\r\n"))?;
     let end = rest.find("\n---")?;
     let (head, tail) = rest.split_at(end);
@@ -133,7 +135,7 @@ fn parse(content: &str) -> Option<Parsed<'_>> {
     Some(p)
 }
 
-fn frontmatter_ok(p: &Parsed) -> bool {
+pub(crate) fn frontmatter_ok(p: &Parsed) -> bool {
     p.name.is_some_and(|s| !s.is_empty())
         && p.description.is_some_and(|s| !s.is_empty())
         && p.kind.is_some_and(|k| TYPES.contains(&k))
@@ -160,12 +162,12 @@ pub fn looks_secret(word: &str) -> bool {
         && rhs.chars().any(|c| c.is_ascii_digit())
 }
 
-fn has_secret(content: &str) -> bool {
+pub(crate) fn has_secret(content: &str) -> bool {
     content.contains("-----BEGIN ") && content.contains("PRIVATE KEY")
         || content.split_whitespace().any(looks_secret)
 }
 
-fn has_injection(content: &str) -> bool {
+pub(crate) fn has_injection(content: &str) -> bool {
     let low = content.to_lowercase();
     [
         "ignore previous instructions",
@@ -281,8 +283,13 @@ pub fn scan(cache: &mut lessons::Cache) -> Report {
     let now = chrono::Utc::now().timestamp();
     let Ok(projects) = std::fs::read_dir(root) else { return report };
     for proj in projects.flatten() {
-        let label = project_label(&proj.file_name().to_string_lossy());
+        let full = proj.file_name().to_string_lossy().to_string();
+        let mut label = project_label(&full);
         let mem = proj.path().join("memory");
+        if report.dirs.get(&label).is_some_and(|d| *d != mem) {
+            label = full; // rótulos iguais em pastas diferentes: usa o nome completo
+        }
+        report.dirs.insert(label.clone(), mem.clone());
         let mut files = Vec::new();
         let entries = std::fs::read_dir(&mem).ok();
         let entries = entries.into_iter().flatten();
@@ -304,9 +311,34 @@ pub fn scan(cache: &mut lessons::Cache) -> Report {
         let signals = cache.signals(&proj.path(), &home, now);
         report.lessons.extend(lessons::cluster(&label, &signals, &memory_text));
     }
+    let dismissed = dismissed_ids();
+    report.lessons.retain(|l| !dismissed.contains(&l.id));
     report.lessons.sort_by_key(|l| std::cmp::Reverse((l.sessions, l.count, l.last_seen)));
     write_proposals(&report.lessons);
     report
+}
+
+fn dismissed_path() -> Option<PathBuf> {
+    crate::config::dir().map(|d| d.join("dismissed-lessons.txt"))
+}
+
+fn dismissed_ids() -> HashSet<String> {
+    dismissed_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+/// Descarta uma lição para sempre (ela não volta a ser proposta).
+pub fn dismiss(id: &str) {
+    let Some(p) = dismissed_path() else { return };
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        use std::io::Write;
+        let _ = writeln!(f, "{id}");
+    }
 }
 
 /// Caminho do arquivo de propostas (fora da memória do Claude, que o Island não altera).
@@ -454,6 +486,7 @@ mod tests {
             memories: 2,
             scanned: true,
             lessons: vec![],
+            dirs: HashMap::new(),
             issues: vec![
                 Issue { project: "p".into(), file: "a.md".into(), kind: Kind::Orphan },
                 Issue { project: "p".into(), file: "b.md".into(), kind: Kind::Secret },
