@@ -140,6 +140,8 @@ pub struct Config {
     pub hotkey: String,
     /// quando ocioso, vira uma faixa fina que expande ao passar o mouse
     pub auto_hide: bool,
+    /// audita as memórias do Claude Code e avisa quando há problemas
+    pub memory_audit: bool,
     // tabelas do TOML precisam vir por último
     pub free: Option<FreePos>,
 }
@@ -157,6 +159,7 @@ impl Default for Config {
             critical_at: 95.0,
             hotkey: "ctrl+alt+i".into(),
             auto_hide: false,
+            memory_audit: true,
             free: None,
         }
     }

@@ -4,6 +4,7 @@
 mod activity;
 mod config;
 mod history;
+mod memory;
 mod sys;
 mod tray;
 mod usage;
@@ -29,7 +30,7 @@ const COMPACT: Vec2 = vec2(250.0, 38.0);
 const COMPACT_V: Vec2 = vec2(46.0, 150.0); // pílula vertical (laterais)
 const MINI_H: Vec2 = vec2(96.0, 8.0); // faixa fina quando ocioso
 const MINI_V: Vec2 = vec2(8.0, 96.0);
-const EXPANDED: Vec2 = vec2(380.0, 252.0);
+const EXPANDED: Vec2 = vec2(380.0, 274.0);
 const MARGIN: f32 = 8.0;
 const SNAP: f32 = 56.0; // distância de encaixe magnético ao arrastar
 const ANIM_SECS: f32 = 0.22;
@@ -67,6 +68,11 @@ fn palette(theme: Theme, accent: Accent) -> Pal {
             accent,
         },
     }
+}
+
+/// Vermelho para segredos/injeção; âmbar para o resto.
+fn mem_color(errors: usize) -> Color32 {
+    if errors > 0 { Color32::from_rgb(255, 69, 58) } else { AMBER }
 }
 
 fn level_color(p: f32) -> Color32 {
@@ -110,6 +116,8 @@ struct Drag {
 struct IslandApp {
     shared: Arc<Mutex<Shared>>,
     refresh_tx: Sender<()>,
+    memory: Arc<Mutex<memory::Report>>,
+    memory_tx: Sender<()>,
     cfg: Config,
     pal: Pal,
     pinned: bool,
@@ -519,6 +527,11 @@ impl IslandApp {
                 let _ = self.refresh_tx.send(());
                 save = false;
             }
+            "memscan" => {
+                let _ = self.memory_tx.send(());
+                save = false;
+            }
+            "memaudit" => self.cfg.memory_audit = !self.cfg.memory_audit,
             "dock" => {
                 if let Some(d) = Dock::from_key(val) {
                     if d == Dock::Free && self.cfg.free.is_none() {
@@ -586,6 +599,9 @@ impl eframe::App for IslandApp {
             let s = self.shared.lock().unwrap();
             (s.usage.clone(), s.error.clone(), s.updated)
         };
+        let mem = if self.cfg.memory_audit { Some(self.memory.lock().unwrap().clone()) } else { None };
+        let mem_errors = mem.as_ref().map_or(0, |r| r.errors());
+        let mem_issues = mem.as_ref().map_or(0, |r| r.issues.len());
         let five = usage.as_ref().and_then(|u| u.five_hour.clone());
         let week = usage.as_ref().and_then(|u| u.seven_day.clone());
         let raw5 = five.as_ref().map_or(0.0, |w| w.percent);
@@ -621,11 +637,14 @@ impl eframe::App for IslandApp {
 
         // tooltip da bandeja
         if let Some(tr) = &self.tray {
-            let tip = if usage.is_some() {
+            let mut tip = if usage.is_some() {
                 format!("Claude Island\n5h {raw5:.0}% · 7d {raw7:.0}%")
             } else {
                 "Claude Island".to_string()
             };
+            if mem_issues > 0 {
+                tip.push_str(&format!("\nMemória: {mem_issues} problema(s)"));
+            }
             if tip != self.last_tooltip {
                 tr.set_tooltip(&tip);
                 self.last_tooltip = tip;
@@ -706,6 +725,9 @@ impl eframe::App for IslandApp {
                 if active {
                     painter.circle_filled(pos2(cx + 12.0, 10.0), 2.5, green.gamma_multiply(a_compact * dot_alpha));
                 }
+                if mem_issues > 0 {
+                    painter.circle_filled(pos2(cx - 12.0, 10.0), 2.5, mem_color(mem_errors).gamma_multiply(a_compact));
+                }
                 if five.is_none() && week.is_none() {
                     let msg = if error.is_some() { "⚠" } else { "…" };
                     painter.text(pos2(cx, cy), Align2::CENTER_CENTER, msg, body.clone(), pal.dim.gamma_multiply(a_compact));
@@ -730,6 +752,9 @@ impl eframe::App for IslandApp {
                 spark(&painter, pos2(20.0, cy), 6.0, pal.accent.gamma_multiply(a_compact));
                 if active {
                     painter.circle_filled(pos2(33.0, cy - 7.0), 2.5, green.gamma_multiply(a_compact * dot_alpha));
+                }
+                if mem_issues > 0 {
+                    painter.circle_filled(pos2(33.0, cy + 7.0), 2.5, mem_color(mem_errors).gamma_multiply(a_compact));
                 }
 
                 if five.is_none() && week.is_none() {
@@ -849,6 +874,21 @@ impl eframe::App for IslandApp {
                 );
             }
 
+            // memória do Claude: resumo da auditoria
+            if let Some(rep) = &mem {
+                let (txt, col) = if !rep.scanned {
+                    ("Memória · verificando…".to_string(), pal.dim)
+                } else if rep.issues.is_empty() {
+                    (format!("Memória · {} itens · tudo certo", rep.memories), pal.dim)
+                } else {
+                    let top = rep.top().map(|i| i.summary()).unwrap_or_default();
+                    (format!("Memória · {} problema(s) · {top}", rep.issues.len()), mem_color(mem_errors))
+                };
+                let my = rect.bottom() - 44.0;
+                let galley = painter.layout(txt, small.clone(), col.gamma_multiply(a), r - l);
+                painter.galley(pos2(l, my - 7.0), galley, col);
+            }
+
             // separador + rodapé: seletor de posição e ações
             let fy = rect.bottom() - 20.0;
             painter.line_segment(
@@ -964,6 +1004,12 @@ fn main() -> eframe::Result {
             }));
             let refresh_tx = spawn_worker(ctx.clone(), shared.clone(), Duration::from_secs(cfg.interval));
             let activity = activity::spawn(ctx.clone());
+            let notify_on = cfg.notifications && cfg.memory_audit;
+            let (memory, memory_tx) = memory::spawn(ctx.clone(), move |errors| {
+                if notify_on {
+                    sys::notify("Claude Island: memória", &format!("{errors} problema(s) grave(s) nas memórias do Claude"));
+                }
+            });
 
             // eventos da bandeja e do atalho global chegam por um único canal
             let (ev_tx, ev_rx) = mpsc::channel::<Ev>();
@@ -992,6 +1038,8 @@ fn main() -> eframe::Result {
             Ok(Box::new(IslandApp {
                 shared,
                 refresh_tx,
+                memory,
+                memory_tx,
                 pal: palette(cfg.theme, cfg.accent),
                 cfg,
                 pinned: false,
