@@ -206,6 +206,27 @@ pub fn notify(title: &str, body: &str) {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn notify(_title: &str, _body: &str) {}
 
+/// Abre um arquivo no programa padrão do sistema.
+pub fn open_path(path: &std::path::Path) {
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "start", ""]).arg(&path);
+            let _ = hidden(&mut c).status();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("open").arg(&path).status();
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = Command::new("xdg-open").arg(&path).status();
+        }
+    });
+}
+
 #[cfg(windows)]
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]

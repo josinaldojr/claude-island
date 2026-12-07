@@ -2,6 +2,7 @@
 //! Somente leitura: detecta problemas (segredos, frontmatter inválido, duplicatas,
 //! índice inconsistente...) e os expõe para a ilha. Nunca altera nem apaga arquivos.
 
+use crate::lessons::{self, Lesson};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -81,11 +82,18 @@ pub struct Report {
     pub issues: Vec<Issue>,
     /// false até a primeira varredura terminar
     pub scanned: bool,
+    /// lições de erro propostas (ainda não registradas na memória)
+    pub lessons: Vec<Lesson>,
 }
 
 impl Report {
     pub fn errors(&self) -> usize {
         self.issues.iter().filter(|i| i.severity() == Severity::Error).count()
+    }
+
+    /// Lições que reincidiram em mais de uma sessão.
+    pub fn recurrent_lessons(&self) -> usize {
+        self.lessons.iter().filter(|l| l.recurrent()).count()
     }
 
     /// O problema mais grave, para resumir na ilha.
@@ -135,7 +143,7 @@ fn token_chars(s: &str) -> bool {
     s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
-fn looks_secret(word: &str) -> bool {
+pub fn looks_secret(word: &str) -> bool {
     let w = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '=' && c != '-' && c != '_' && c != ':');
     const PREFIXES: [&str; 9] = ["sk-", "ghp_", "gho_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "AIza", "AKIA"];
     if PREFIXES.iter().any(|p| w.starts_with(p)) && w.len() >= 20 && token_chars(w) {
@@ -266,15 +274,18 @@ fn project_label(dir_name: &str) -> String {
     dir_name.rsplit_once("-Projects-").map_or(dir_name, |(_, p)| p).to_string()
 }
 
-pub fn scan() -> Report {
+pub fn scan(cache: &mut lessons::Cache) -> Report {
     let mut report = Report { scanned: true, ..Default::default() };
     let Some(root) = projects_dir() else { return report };
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+    let now = chrono::Utc::now().timestamp();
     let Ok(projects) = std::fs::read_dir(root) else { return report };
     for proj in projects.flatten() {
         let label = project_label(&proj.file_name().to_string_lossy());
         let mem = proj.path().join("memory");
-        let Ok(entries) = std::fs::read_dir(&mem) else { continue };
         let mut files = Vec::new();
+        let entries = std::fs::read_dir(&mem).ok();
+        let entries = entries.into_iter().flatten();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             if name == "MEMORY.md" || !name.ends_with(".md") {
@@ -288,8 +299,35 @@ pub fn scan() -> Report {
         let index = std::fs::read_to_string(mem.join("MEMORY.md")).ok();
         report.memories += files.len();
         report.issues.extend(audit(&label, &files, index.as_deref()));
+
+        let memory_text: String = files.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
+        let signals = cache.signals(&proj.path(), &home, now);
+        report.lessons.extend(lessons::cluster(&label, &signals, &memory_text));
     }
+    report.lessons.sort_by_key(|l| std::cmp::Reverse((l.sessions, l.count, l.last_seen)));
+    write_proposals(&report.lessons);
     report
+}
+
+/// Caminho do arquivo de propostas (fora da memória do Claude, que o Island não altera).
+pub fn proposals_path() -> Option<PathBuf> {
+    crate::config::dir().map(|d| d.join("lessons-proposed.md"))
+}
+
+fn write_proposals(lessons: &[Lesson]) {
+    let Some(p) = proposals_path() else { return };
+    if lessons.is_empty() {
+        let _ = std::fs::remove_file(&p);
+        return;
+    }
+    let text = lessons::render_proposals(lessons);
+    if std::fs::read_to_string(&p).is_ok_and(|old| old == text) {
+        return; // sem mudança: não mexe no arquivo
+    }
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(p, text);
 }
 
 /// Varre em segundo plano. Devolve o relatório compartilhado e um canal para forçar
@@ -303,8 +341,9 @@ pub fn spawn(
     let out = shared.clone();
     std::thread::spawn(move || {
         let mut last_errors: Option<usize> = None;
+        let mut cache = lessons::Cache::default();
         loop {
-            let r = scan();
+            let r = scan(&mut cache);
             let errors = r.errors();
             // a primeira varredura só define a linha de base, como nos alertas de uso
             if last_errors.is_some_and(|prev| errors > prev) {
@@ -414,6 +453,7 @@ mod tests {
         let r = Report {
             memories: 2,
             scanned: true,
+            lessons: vec![],
             issues: vec![
                 Issue { project: "p".into(), file: "a.md".into(), kind: Kind::Orphan },
                 Issue { project: "p".into(), file: "b.md".into(), kind: Kind::Secret },

@@ -4,6 +4,7 @@
 mod activity;
 mod config;
 mod history;
+mod lessons;
 mod memory;
 mod sys;
 mod tray;
@@ -30,7 +31,7 @@ const COMPACT: Vec2 = vec2(250.0, 38.0);
 const COMPACT_V: Vec2 = vec2(46.0, 150.0); // pílula vertical (laterais)
 const MINI_H: Vec2 = vec2(96.0, 8.0); // faixa fina quando ocioso
 const MINI_V: Vec2 = vec2(8.0, 96.0);
-const EXPANDED: Vec2 = vec2(380.0, 274.0);
+const EXPANDED: Vec2 = vec2(380.0, 292.0);
 const MARGIN: f32 = 8.0;
 const SNAP: f32 = 56.0; // distância de encaixe magnético ao arrastar
 const ANIM_SECS: f32 = 0.22;
@@ -531,6 +532,14 @@ impl IslandApp {
                 let _ = self.memory_tx.send(());
                 save = false;
             }
+            "lessons" => {
+                if let Some(p) = memory::proposals_path().filter(|p| p.exists()) {
+                    sys::open_path(&p);
+                } else {
+                    sys::notify("Claude Island", "Nenhuma lição proposta por enquanto.");
+                }
+                save = false;
+            }
             "memaudit" => self.cfg.memory_audit = !self.cfg.memory_audit,
             "dock" => {
                 if let Some(d) = Dock::from_key(val) {
@@ -644,6 +653,10 @@ impl eframe::App for IslandApp {
             };
             if mem_issues > 0 {
                 tip.push_str(&format!("\nMemória: {mem_issues} problema(s)"));
+            }
+            let recurrent = mem.as_ref().map_or(0, |r| r.recurrent_lessons());
+            if recurrent > 0 {
+                tip.push_str(&format!("\n{recurrent} lição(ões) recorrente(s)"));
             }
             if tip != self.last_tooltip {
                 tr.set_tooltip(&tip);
@@ -887,6 +900,16 @@ impl eframe::App for IslandApp {
                 let my = rect.bottom() - 44.0;
                 let galley = painter.layout(txt, small.clone(), col.gamma_multiply(a), r - l);
                 painter.galley(pos2(l, my - 7.0), galley, col);
+            }
+
+            // lição de erro mais relevante (reincidente primeiro)
+            if let Some(les) = mem.as_ref().and_then(|r| r.lessons.first()) {
+                let tag = if les.recurrent() { format!("×{} em {} sessões", les.count, les.sessions) } else { les.kind.label().to_string() };
+                let txt = format!("Lição · {tag} · {}", les.excerpt);
+                let col = if les.recurrent() { AMBER } else { pal.dim };
+                let ly = rect.bottom() - 62.0;
+                let galley = painter.layout(txt, small.clone(), col.gamma_multiply(a), r - l);
+                painter.galley(pos2(l, ly - 7.0), galley, col);
             }
 
             // separador + rodapé: seletor de posição e ações
