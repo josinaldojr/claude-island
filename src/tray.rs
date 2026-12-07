@@ -48,6 +48,7 @@ fn checked(id: &str, cfg: &Config, autostart: bool, hidden: bool) -> Option<bool
         "accent" => cfg.accent.key() == val,
         "autohide" => cfg.auto_hide,
         "notify" => cfg.notifications,
+        "memaudit" => cfg.memory_audit,
         "autostart" => autostart,
         "hide" => hidden,
         _ => return None,
@@ -100,6 +101,10 @@ impl Tray {
 
         menu.append(&PredefinedMenuItem::separator()).ok()?;
         menu.append(&check("autohide".into(), "Ocultar quando ocioso")).ok()?;
+        menu.append(&check("memaudit".into(), "Auditar memórias do Claude")).ok()?;
+        menu.append(&MenuItem::with_id("memscan", "Auditar memória agora", true, None)).ok()?;
+        menu.append(&MenuItem::with_id("review", "Revisar memória…", true, None)).ok()?;
+        menu.append(&MenuItem::with_id("lessons", "Abrir lições propostas", true, None)).ok()?;
         menu.append(&check("notify".into(), &format!("Notificar em {:.0}% e {:.0}%", cfg.warn_at, cfg.critical_at))).ok()?;
         #[cfg(windows)]
         const AUTOSTART_LABEL: &str = "Iniciar com o Windows";
