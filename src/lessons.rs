@@ -177,10 +177,10 @@ pub fn extract(jsonl: &str, session: &str, home: &str, since: i64) -> Vec<Signal
         match v.get("type").and_then(Value::as_str) {
             Some("assistant") => {
                 for b in content.and_then(Value::as_array).into_iter().flatten() {
-                    if b.get("type").and_then(Value::as_str) == Some("tool_use") {
-                        if let (Some(id), Some(name)) = (b.get("id").and_then(Value::as_str), b.get("name").and_then(Value::as_str)) {
-                            tools.insert(id.to_string(), name.to_string());
-                        }
+                    if b.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && let (Some(id), Some(name)) = (b.get("id").and_then(Value::as_str), b.get("name").and_then(Value::as_str))
+                    {
+                        tools.insert(id.to_string(), name.to_string());
                     }
                 }
             }
@@ -295,7 +295,7 @@ pub fn render_proposals(lessons: &[Lesson]) -> String {
     );
     for l in lessons {
         s.push_str(&render_memory(l, "<preencher: o que fazer diferente>"));
-        s.push_str("\n");
+        s.push('\n');
     }
     s
 }
