@@ -140,5 +140,4 @@ e na projeção) e `usage-cache.json` (última resposta boa).
 - `src/tray.rs` — ícone e menu da bandeja / barra de menus.
 - `src/history.rs` — histórico em disco, gráfico e projeção de consumo.
 - `src/sessions.rs` — janela de contexto das sessões abertas.
-- `src/activity.rs` — detecta se o Claude Code está em uso.
 - `src/sys.rs` — integrações nativas de Windows (DWM, Win32, toast, Registro) e macOS (AppKit, Notification Center, LaunchAgent).

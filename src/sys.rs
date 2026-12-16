@@ -97,6 +97,32 @@ pub fn monitors() -> Vec<MonitorArea> {
     Vec::new()
 }
 
+/// Liga/desliga o clique passando pela janela trocando só WS_EX_TRANSPARENT. O MousePassthrough do winit
+/// também tira e põe WS_EX_LAYERED, e cada troca dessa faz o Windows mostrar a janela em branco por um instante.
+/// Também mantém WS_EX_NOACTIVATE (o winit reescreve o estilo): ganhar ou perder o foco no clique piscava em branco.
+#[cfg(windows)]
+pub fn set_click_through(frame: &eframe::Frame, on: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    };
+    let Ok(handle) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+    // SAFETY: hwnd é a janela deste app, viva enquanto o frame existe.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let t = WS_EX_TRANSPARENT as isize;
+        let new = (if on { ex | t } else { ex & !t }) | WS_EX_NOACTIVATE as isize;
+        if new != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_click_through(_: &eframe::Frame, _: bool) {}
+
 /// Ajustes nativos da janela:
 /// - Windows: remove a borda e o arredondamento do DWM (Windows 11).
 /// - macOS: esconde o ícone no Dock (Accessory), remove sombra retangular,

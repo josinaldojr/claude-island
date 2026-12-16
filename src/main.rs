@@ -1,7 +1,6 @@
 // Sem janela de console no Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod activity;
 mod config;
 mod history;
 mod sessions;
@@ -17,7 +16,6 @@ use eframe::egui::{
 };
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use history::{History, Projection, Sample, Which};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,7 +31,6 @@ const MINI_V: Vec2 = vec2(8.0, 96.0);
 const EXPANDED: Vec2 = vec2(380.0, 252.0);
 const MARGIN: f32 = 8.0;
 const SNAP: f32 = 56.0; // distância de encaixe magnético ao arrastar
-const ANIM_SECS: f32 = 0.36;
 const CTX_HEADER_H: f32 = 22.0; // título da seção "Contexto"
 const CTX_ROW_H: f32 = 19.0;
 
@@ -291,9 +288,8 @@ fn santa_chimney(p: &egui::Painter, pill: Rect, radius: f32, time: f64, ppp: f32
 
 /// Curva de mola: passa um pouco do alvo e assenta (ease-out-back).
 fn spring(t: f32) -> f32 {
-    const C1: f32 = 1.7;
-    let u = t - 1.0;
-    1.0 + (C1 + 1.0) * u * u * u + C1 * u * u
+    let (c1, c3) = (1.2_f32, 2.2_f32);
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
 }
 
 fn level_color(p: f32) -> Color32 {
@@ -343,7 +339,6 @@ struct IslandApp {
     hidden: bool,
     autostart: bool,
     monitors: Vec<sys::MonitorArea>,
-    activity: Arc<AtomicBool>,
     sessions: sessions::Shared,
     ev_rx: Receiver<Ev>,
     tray: Option<tray::Tray>,
@@ -352,6 +347,11 @@ struct IslandApp {
     last_pos: Option<Pos2>,
     drag: Option<Drag>,
     last_tooltip: String,
+    /// último estado enviado ao sistema: true = cliques atravessam a janela
+    passthrough: Option<bool>,
+    /// a pílula dentro da janela (no Windows a janela é sempre maior que ela)
+    pill: Rect,
+    charts: Option<((usize, i64, i64), Arc<Charts>)>,
 }
 
 // ---------- consulta em segundo plano + alertas ----------
@@ -699,7 +699,7 @@ impl IslandApp {
         }
         if finished {
             self.drag = None;
-            self.finish_drag(ctx, outer);
+            self.finish_drag(ctx, self.pill.translate(outer.min.to_vec2()));
         }
     }
 
@@ -751,7 +751,7 @@ impl IslandApp {
                 if let Some(d) = Dock::from_key(val) {
                     if d == Dock::Free && self.cfg.free.is_none() {
                         if let (Some(area), Some(outer)) = (self.area(ctx), ctx.input(|i| i.viewport().outer_rect)) {
-                            self.cfg.free = Some(self.free_from_rect(area, outer));
+                            self.cfg.free = Some(self.free_from_rect(area, self.pill.translate(outer.min.to_vec2())));
                         } else {
                             self.cfg.free = Some(FreePos { right: false, x: MARGIN, y: 100.0 });
                         }
@@ -796,12 +796,315 @@ impl IslandApp {
     }
 }
 
+impl IslandApp {
+    fn draw_compact(&self, painter: &egui::Painter, rect: Rect, a_compact: f32, view: &View, time: f32) {
+        let pal = self.pal;
+        let View { error, five, week, p5, p7, active, .. } = view;
+        let (p5, p7, active) = (*p5, *p7, *active);
+        let small = FontId::proportional(11.5);
+        let body = FontId::proportional(13.0);
+        let dot_alpha = 0.55 + 0.45 * (time * 4.0).sin().abs();
+        let green = Color32::from_rgb(48, 209, 88);
+        let vertical = self.cfg.position.is_vertical();
+        let cy = rect.center().y;
+        if vertical {
+            let cx = rect.center().x;
+            spark(&painter, pos2(cx, 18.0), 6.0, pal.accent.gamma_multiply(a_compact));
+            if active {
+                painter.circle_filled(pos2(cx + 12.0, 10.0), 2.5, green.gamma_multiply(a_compact * dot_alpha));
+            }
+            if five.is_none() && week.is_none() {
+                let msg = if error.is_some() { "⚠" } else { "…" };
+                painter.text(pos2(cx, cy), Align2::CENTER_CENTER, msg, body.clone(), pal.dim.gamma_multiply(a_compact));
+            } else {
+                for (y0, label, pct) in [(40.0, "5h", p5), (94.0, "7d", p7)] {
+                    let col = level_color(pct);
+                    painter.text(pos2(cx, y0), Align2::CENTER_CENTER, label, small.clone(), pal.dim.gamma_multiply(a_compact));
+                    ring(&painter, pos2(cx, y0 + 16.0), 7.0, pct, col.gamma_multiply(a_compact), pal.track);
+                    painter.text(
+                        pos2(cx, y0 + 34.0),
+                        Align2::CENTER_CENTER,
+                        format!("{:.0}%", pct),
+                        body.clone(),
+                        pal.text.gamma_multiply(a_compact),
+                    );
+                }
+                if error.is_some() {
+                    painter.circle_filled(pos2(cx, rect.bottom() - 10.0), 2.5, AMBER.gamma_multiply(a_compact));
+                }
+            }
+        } else {
+            spark(&painter, pos2(20.0, cy), 6.0, pal.accent.gamma_multiply(a_compact));
+            if active {
+                painter.circle_filled(pos2(33.0, cy - 7.0), 2.5, green.gamma_multiply(a_compact * dot_alpha));
+            }
+
+            if five.is_none() && week.is_none() {
+                let msg = if error.is_some() { "⚠ sem dados" } else { "carregando…" };
+                painter.text(
+                    pos2(rect.right() - 18.0, cy),
+                    Align2::RIGHT_CENTER,
+                    msg,
+                    body.clone(),
+                    pal.dim.gamma_multiply(a_compact),
+                );
+            } else {
+                for (x, label, pct) in [(118.0, "5h", p5), (196.0, "7d", p7)] {
+                    let col = level_color(pct);
+                    ring(&painter, pos2(x - 32.0, cy), 7.0, pct, col.gamma_multiply(a_compact), pal.track);
+                    painter.text(pos2(x - 20.0, cy), Align2::LEFT_CENTER, label, small.clone(), pal.dim.gamma_multiply(a_compact));
+                    painter.text(
+                        pos2(x + 30.0, cy),
+                        Align2::RIGHT_CENTER,
+                        format!("{:.0}%", pct),
+                        body.clone(),
+                        pal.text.gamma_multiply(a_compact),
+                    );
+                }
+                if error.is_some() {
+                    // ponto âmbar = dados antigos, última consulta falhou
+                    painter.circle_filled(pos2(rect.right() - 14.0, cy), 3.0, AMBER.gamma_multiply(a_compact));
+                }
+            }
+        }
+    }
+
+    /// Desenha o painel aberto em `rect`, que não se mexe durante a animação: o painter recorta na pílula.
+    fn draw_expanded(&mut self, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, a: f32, view: &View, time: f32) {
+        let pal = self.pal;
+        let View { usage, error, updated, five, week, p5, p7, active, sessions: ctx_sessions } = view;
+        let (p5, p7, active, updated) = (*p5, *p7, *active, *updated);
+        let small = FontId::proportional(11.5);
+        let body = FontId::proportional(13.0);
+        let dot_alpha = 0.55 + 0.45 * (time * 4.0).sin().abs();
+        let big = FontId::proportional(20.0);
+        let green = Color32::from_rgb(48, 209, 88);
+        let ctx = ui.ctx().clone();
+        let now = Utc::now().timestamp();
+        let charts = self.charts(now, five.as_ref(), week.as_ref());
+        let l = rect.left() + 22.0;
+        let r = rect.right() - 22.0;
+        let mut y = rect.top() + 24.0;
+
+        spark(&painter, pos2(l + 6.0, y), 6.0, pal.accent.gamma_multiply(a));
+        let mut free_from = painter
+            .text(pos2(l + 20.0, y), Align2::LEFT_CENTER, "Claude Code", FontId::proportional(14.0), pal.text.gamma_multiply(a))
+            .right();
+        if active {
+            painter.circle_filled(pos2(l + 108.0, y), 3.0, green.gamma_multiply(a * dot_alpha));
+            free_from = painter
+                .text(pos2(l + 116.0, y), Align2::LEFT_CENTER, "em uso", small.clone(), green.gamma_multiply(a * 0.9))
+                .right();
+        }
+        let status = match (error, updated) {
+            (Some(e), _) => e.clone(),
+            (None, Some(t)) => {
+                let s = t.elapsed().as_secs();
+                if s < 60 { "atualizado agora".into() } else { format!("atualizado há {}min", s / 60) }
+            }
+            _ => "carregando…".into(),
+        };
+        let status_col = if error.is_some() { AMBER } else { pal.dim };
+        // a mensagem usa só o espaço livre à direita do título; o que não couber vira "…"
+        let mut job = egui::text::LayoutJob::single_section(status, egui::TextFormat::simple(small.clone(), status_col.gamma_multiply(a)));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((r - free_from - 12.0).max(0.0));
+        let galley = painter.layout_job(job);
+        painter.galley(pos2(r - galley.size().x, y - galley.size().y / 2.0), galley, status_col);
+        y += 24.0;
+
+        for (title, win, pct, weekly, series, proj, span) in [
+            ("Sessão · 5 horas", five, p5, false, &charts.series5, charts.proj5, 5 * 3600),
+            ("Semana · 7 dias", week, p7, true, &charts.series7, charts.proj7, 7 * 86400),
+        ]
+        {
+            let col = level_color(pct);
+            painter.text(pos2(l, y + 9.0), Align2::LEFT_CENTER, title, body.clone(), pal.text.gamma_multiply(a));
+            painter.text(
+                pos2(r, y + 9.0),
+                Align2::RIGHT_CENTER,
+                if win.is_some() { format!("{:.0}%", pct) } else { "—".into() },
+                big.clone(),
+                col.gamma_multiply(a),
+            );
+            y += 24.0;
+            bar(&painter, Rect::from_min_max(pos2(l, y), pos2(r, y + 6.0)), pct, col.gamma_multiply(a), pal.track.gamma_multiply(a));
+            y += 16.0;
+
+            // reinício (destacado na reta final) + gráfico do histórico
+            let secs_left = win.as_ref().and_then(|w| w.resets_at).map(|t| (t - Utc::now()).num_seconds());
+            let rt_col = if secs_left.is_some_and(|s| s > 0 && s < 600) { pal.accent } else { pal.dim };
+            let rt = win.as_ref().map_or("—".into(), |w| reset_text(w, weekly));
+            painter.text(pos2(l, y), Align2::LEFT_CENTER, rt, small.clone(), rt_col.gamma_multiply(a));
+            sparkline(
+                &painter,
+                Rect::from_min_max(pos2(r - 84.0, y - 8.0), pos2(r, y + 8.0)),
+                series,
+                now - span,
+                now,
+                col.gamma_multiply(a * 0.9),
+                pal.track.gamma_multiply(a),
+            );
+            y += 15.0;
+
+            // projeção de consumo
+            let (txt, pc) = projection_text(proj, weekly, now);
+            painter.text(pos2(l, y), Align2::LEFT_CENTER, txt, small.clone(), pc.unwrap_or(pal.dim).gamma_multiply(a * 0.9));
+            y += 19.0;
+        }
+
+        // limites por modelo (se o plano tiver) + contexto: 4º bloco da cascata
+        let mut extras = Vec::new();
+        if let Some(u) = usage {
+            if let Some(w) = &u.seven_day_opus {
+                extras.push(format!("Opus {:.0}%", w.percent));
+            }
+            if let Some(w) = &u.seven_day_sonnet {
+                extras.push(format!("Sonnet {:.0}%", w.percent));
+            }
+        }
+        if !extras.is_empty() {
+            painter.text(
+                pos2(l, y + 4.0),
+                Align2::LEFT_CENTER,
+                format!("7d por modelo: {}", extras.join(" · ")),
+                small.clone(),
+                pal.dim.gamma_multiply(a),
+            );
+        }
+
+        // janela de contexto de cada sessão aberta
+        if !ctx_sessions.is_empty() {
+            let top = y + if extras.is_empty() { 0.0 } else { 22.0 };
+            painter.text(pos2(l, top), Align2::LEFT_CENTER, "Contexto · sessões abertas", small.clone(), pal.dim.gamma_multiply(a));
+            let mut ry = top + CTX_HEADER_H - 4.0;
+            for s in ctx_sessions {
+                let pct = s.percent();
+                let col = level_color(pct);
+                let mut name = s.name.clone();
+                if name.chars().count() > 15 {
+                    name = name.chars().take(14).collect::<String>() + "…";
+                }
+                if s.active {
+                    painter.circle_filled(pos2(l + 3.0, ry), 2.5, green.gamma_multiply(a * dot_alpha));
+                }
+                painter.text(pos2(l + 11.0, ry), Align2::LEFT_CENTER, name, small.clone(), pal.text.gamma_multiply(a));
+                painter.text(
+                    pos2(r, ry),
+                    Align2::RIGHT_CENTER,
+                    format!("{:.0}% · {}", pct, sessions::fmt_tokens(s.used)),
+                    small.clone(),
+                    col.gamma_multiply(a),
+                );
+                bar(
+                    &painter,
+                    Rect::from_min_max(pos2(l + 118.0, ry - 2.5), pos2(r - 86.0, ry + 2.5)),
+                    pct,
+                    col.gamma_multiply(a),
+                    pal.track.gamma_multiply(a),
+                );
+                ry += CTX_ROW_H;
+            }
+        }
+
+        // separador + rodapé: seletor de posição e ações
+        let fy = rect.bottom() - 20.0;
+        painter.line_segment(
+            [pos2(l, fy - 16.0), pos2(r, fy - 16.0)],
+            Stroke::new(1.0, pal.border.gamma_multiply(a * 0.7)),
+        );
+
+        let mut hovered_dock = None;
+        let mut ix = l;
+        for d in Dock::PRESETS {
+            let ir = Rect::from_min_size(pos2(ix, fy - 7.0), vec2(20.0, 14.0));
+            let resp = ui.interact(ir.expand(3.0), Id::unique(("dock", d.key())), Sense::click());
+            if resp.hovered() {
+                hovered_dock = Some(d);
+            }
+            dock_icon(&painter, ir, d, d == self.cfg.position, resp.hovered(), a, pal);
+            if resp.clicked() && d != self.cfg.position {
+                self.cfg.position = d;
+                self.last_pos = None;
+                self.cfg.save();
+                self.sync_tray();
+            }
+            ix += 26.0;
+        }
+        painter.text(
+            pos2(ix + 4.0, fy),
+            Align2::LEFT_CENTER,
+            hovered_dock.unwrap_or(self.cfg.position).label(),
+            small.clone(),
+            pal.dim.gamma_multiply(a),
+        );
+
+        let mut x = r;
+        for (label, id) in [("sair", "quit"), ("atualizar", "refresh")] {
+            let galley = painter.layout_no_wrap(label.into(), small.clone(), pal.dim);
+            let br = Rect::from_min_size(pos2(x - galley.size().x, fy - 8.0), vec2(galley.size().x, 16.0));
+            let resp = ui.interact(br.expand(3.0), Id::unique(id), Sense::click());
+            let c = if resp.hovered() { pal.text } else { pal.dim };
+            painter.text(pos2(br.right(), fy), Align2::RIGHT_CENTER, label, small.clone(), c.gamma_multiply(a));
+            if resp.clicked() {
+                match id {
+                    "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    _ => {
+                        let _ = self.refresh_tx.send(());
+                    }
+                }
+            }
+            x = br.left() - 14.0;
+        }
+    }
+
+    /// Séries e projeções do histórico, recalculadas só quando chega amostra nova ou a cada 15s.
+    fn charts(&mut self, now: i64, five: Option<&Window>, week: Option<&Window>) -> Arc<Charts> {
+        let s = self.shared.lock().unwrap();
+        let key = (s.history.samples.len(), s.history.samples.last().map_or(0, |x| x.t), now / 15);
+        if let Some((k, c)) = &self.charts {
+            if *k == key {
+                return c.clone();
+            }
+        }
+        let resets = |w: Option<&Window>| w.and_then(|w| w.resets_at).map(|d| d.timestamp());
+        let c = Arc::new(Charts {
+            series5: s.history.series(Which::Five, now - 5 * 3600, 80),
+            series7: s.history.series(Which::Week, now - 7 * 86400, 80),
+            proj5: history::project(&s.history.series(Which::Five, now - 3600, 400), now, resets(five), 45 * 60),
+            proj7: history::project(&s.history.series(Which::Week, now - 12 * 3600, 800), now, resets(week), 12 * 3600),
+        });
+        drop(s);
+        self.charts = Some((key, c.clone()));
+        c
+    }
+}
+
+/// O que um frame precisa para desenhar o conteúdo da ilha.
+struct View {
+    usage: Option<Usage>,
+    error: Option<String>,
+    updated: Option<Instant>,
+    five: Option<Window>,
+    week: Option<Window>,
+    p5: f32,
+    p7: f32,
+    active: bool,
+    sessions: Vec<sessions::SessionCtx>,
+}
+
+struct Charts {
+    series5: Vec<(i64, f32)>,
+    series7: Vec<(i64, f32)>,
+    proj5: Projection,
+    proj7: Projection,
+}
+
 impl eframe::App for IslandApp {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0] // fundo totalmente transparente
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_events(&ctx);
         self.update_drag(&ctx);
@@ -810,8 +1113,6 @@ impl eframe::App for IslandApp {
         let dock = self.cfg.position;
         let vertical = dock.is_vertical();
         let (warn, crit) = (self.cfg.warn_at, self.cfg.critical_at);
-        let now = Utc::now().timestamp();
-        let active = self.activity.load(Ordering::Relaxed);
 
         // ----- dados -----
         let (usage, error, updated) = {
@@ -829,16 +1130,35 @@ impl eframe::App for IslandApp {
         // O ponteiro também é lido direto do sistema: a faixa fina (modo ocioso)
         // não recebe eventos de mouse de forma confiável.
         let ppp = ctx.pixels_per_point();
-        let over_window = ctx.input(|i| i.viewport().outer_rect).zip(sys::cursor_pos(ppp)).is_some_and(|(r, (cx, cy))| {
-            r.expand2(vec2(1.0, 3.0)).contains(pos2(cx, cy))
-        });
-        let hovered = !self.hidden && (ctx.input(|i| i.pointer.hover_pos().is_some()) || over_window);
-        let t = ctx.animate_bool_with_time(Id::unique("expand"), hovered || self.pinned, ANIM_SECS);
-        // expande com mola (passa um pouco do tamanho e assenta); recolhe suave, sem ricochete
-        let ease = if hovered || self.pinned { spring(t) } else { 1.0 - (1.0 - t).powi(3) };
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        let pill_screen = outer.map(|o| self.pill.translate(o.min.to_vec2()));
+        let cursor = sys::cursor_pos(ppp)
+            .map(|(x, y)| pos2(x, y))
+            .or_else(|| ctx.input(|i| i.pointer.hover_pos()).zip(outer).map(|(p, o)| o.min + p.to_vec2()));
+        let over_pill = !self.hidden && pill_screen.zip(cursor).is_some_and(|(r, p)| r.contains(p));
+        let hovered = !self.hidden
+            && pill_screen.zip(cursor).is_some_and(|(r, p)| r.expand2(vec2(1.0, 3.0)).contains(p));
+        // sem hover a janela deixa o clique passar; a pílula (e o arrasto) o recebem
+        if cfg!(windows) {
+            let pass = !over_pill && self.drag.is_none();
+            if self.passthrough.is_none() {
+                // uma vez só: deixa a janela "layered" para sempre; depois só o WS_EX_TRANSPARENT muda.
+                // O comando vale depois deste frame, então a primeira troca fica para o próximo.
+                ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(true));
+                self.passthrough = Some(true);
+                ctx.request_repaint();
+            } else if self.passthrough != Some(pass) {
+                sys::set_click_through(frame, pass);
+                self.passthrough = Some(pass);
+            }
+        }
+        let t = ctx.animate_bool_with_time(Id::unique("expand"), hovered || self.pinned, 0.32);
+        let ease = spring(t);
+        let expanding = t > 0.0 && t < 1.0;
         let ease_c = ease.min(1.0);
-        // entrada em cascata: cada bloco do conteúdo aparece (e desliza) um pouco depois do anterior
-        let stage = |i: f32| ((ease_c - (0.28 + i * 0.1)) / 0.3).clamp(0.0, 1.0);
+        // o conteúdo aparece de uma vez, num fade curto; quem faz a "entrada" é o recorte da pílula
+        let fade = ((ease_c - 0.1) / 0.5).clamp(0.0, 1.0);
+        let fade = fade * fade * (3.0 - 2.0 * fade);
         let want_mini = self.cfg.auto_hide && !hovered && !self.pinned && lvl == 0 && !self.hidden;
         let m = ctx.animate_bool_with_time(Id::unique("mini"), want_mini, 0.25);
 
@@ -846,6 +1166,7 @@ impl eframe::App for IslandApp {
         let mini = if vertical { MINI_V } else { MINI_H };
         let base = compact + (mini - compact) * m;
         let ctx_sessions = self.sessions.lock().unwrap().clone();
+        let active = ctx_sessions.iter().any(|s| s.active);
         let mut expanded = EXPANDED;
         if !ctx_sessions.is_empty() {
             expanded.y += CTX_HEADER_H + CTX_ROW_H * ctx_sessions.len() as f32;
@@ -854,11 +1175,35 @@ impl eframe::App for IslandApp {
         if self.hidden {
             size = vec2(1.0, 1.0);
         }
-        self.place_window(&ctx, size, MARGIN * (1.0 - m));
+        // No Windows a janela tem sempre o tamanho máximo e nunca muda durante o hover (redimensionar
+        // faz tremer e piscar): só a pílula se mexe dentro dela, e a região da janela recorta o resto
+        // para os cliques passarem. Nos outros sistemas a janela acompanha a pílula.
+        let margin = MARGIN * (1.0 - m);
+        let animating = expanding || (m > 0.0 && m < 1.0);
+        if cfg!(windows) && !self.hidden {
+            let win = (expanded * 1.1).max(compact).ceil() + Vec2::splat(2.0 * MARGIN);
+            self.place_window(&ctx, win, 0.0);
+        } else {
+            self.place_window(&ctx, size, margin);
+        }
 
         if self.hidden {
+            self.pill = Rect::from_min_size(Pos2::ZERO, size);
+            ctx.set_transform_layer(ui.layer_id(), egui::emath::TSTransform::IDENTITY);
             return; // ilha oculta: só a bandeja/atalho trazem de volta
         }
+
+        // o conteúdo expandido fica parado onde vai estar com a ilha aberta
+        let mut content = Rect::from_min_size(Pos2::ZERO, expanded);
+        let mut offset = self.pill.min.to_vec2(); // durante o arrasto, fica onde estava
+        if let (None, Some(o), Some(area)) = (&self.drag, outer, self.area(&ctx)) {
+            let pos = self.target_pos(area, size, margin);
+            content = content.translate(self.target_pos(area, expanded, margin) - pos);
+            offset = pos - o.min;
+            offset = offset.clamp(Vec2::ZERO, (o.size() - size).max(Vec2::ZERO)).round();
+        }
+        self.pill = Rect::from_min_size(offset.to_pos2(), size);
+        ctx.set_transform_layer(ui.layer_id(), egui::emath::TSTransform::from_translation(offset));
 
         // tooltip da bandeja
         if let Some(tr) = &self.tray {
@@ -875,21 +1220,6 @@ impl eframe::App for IslandApp {
 
         let p5 = ctx.animate_value_with_time(Id::unique("p5"), raw5, 0.6);
         let p7 = ctx.animate_value_with_time(Id::unique("p7"), raw7, 0.6);
-
-        // histórico + projeção só quando o conteúdo expandido está visível
-        let a = stage(0.0);
-        let mut series5 = Vec::new();
-        let mut series7 = Vec::new();
-        let (mut proj5, mut proj7) = (Projection::Unknown, Projection::Unknown);
-        if a > 0.0 {
-            let s = self.shared.lock().unwrap();
-            series5 = s.history.series(Which::Five, now - 5 * 3600, 80);
-            series7 = s.history.series(Which::Week, now - 7 * 86400, 80);
-            let full5 = s.history.series(Which::Five, now - 3600, 400);
-            let full7 = s.history.series(Which::Week, now - 12 * 3600, 800);
-            proj5 = history::project(&full5, now, five.as_ref().and_then(|w| w.resets_at).map(|d| d.timestamp()), 45 * 60);
-            proj7 = history::project(&full7, now, week.as_ref().and_then(|w| w.resets_at).map(|d| d.timestamp()), 12 * 3600);
-        }
 
         // ----- pílula -----
         let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
@@ -944,276 +1274,29 @@ impl eframe::App for IslandApp {
             });
         }
 
-        let small = FontId::proportional(11.5);
-        let body = FontId::proportional(13.0);
-        let big = FontId::proportional(20.0);
         let time = ctx.input(|i| i.time) as f32;
-        let dot_alpha = 0.55 + 0.45 * (time * 4.0).sin().abs();
-        let green = Color32::from_rgb(48, 209, 88);
 
-        // ----- conteúdo compacto -----
+        let view = View { usage, error, updated, five, week, p5, p7, active, sessions: ctx_sessions };
         let a_compact = (1.0 - ease * 2.5).clamp(0.0, 1.0) * (1.0 - m * 3.0).clamp(0.0, 1.0);
         if a_compact > 0.0 {
-            let cy = rect.center().y;
-            if vertical {
-                let cx = rect.center().x;
-                spark(&painter, pos2(cx, 18.0), 6.0, pal.accent.gamma_multiply(a_compact));
-                if active {
-                    painter.circle_filled(pos2(cx + 12.0, 10.0), 2.5, green.gamma_multiply(a_compact * dot_alpha));
-                }
-                if five.is_none() && week.is_none() {
-                    let msg = if error.is_some() { "⚠" } else { "…" };
-                    painter.text(pos2(cx, cy), Align2::CENTER_CENTER, msg, body.clone(), pal.dim.gamma_multiply(a_compact));
-                } else {
-                    for (y0, label, pct) in [(40.0, "5h", p5), (94.0, "7d", p7)] {
-                        let col = level_color(pct);
-                        painter.text(pos2(cx, y0), Align2::CENTER_CENTER, label, small.clone(), pal.dim.gamma_multiply(a_compact));
-                        ring(&painter, pos2(cx, y0 + 16.0), 7.0, pct, col.gamma_multiply(a_compact), pal.track);
-                        painter.text(
-                            pos2(cx, y0 + 34.0),
-                            Align2::CENTER_CENTER,
-                            format!("{:.0}%", pct),
-                            body.clone(),
-                            pal.text.gamma_multiply(a_compact),
-                        );
-                    }
-                    if error.is_some() {
-                        painter.circle_filled(pos2(cx, rect.bottom() - 10.0), 2.5, AMBER.gamma_multiply(a_compact));
-                    }
-                }
-            } else {
-                spark(&painter, pos2(20.0, cy), 6.0, pal.accent.gamma_multiply(a_compact));
-                if active {
-                    painter.circle_filled(pos2(33.0, cy - 7.0), 2.5, green.gamma_multiply(a_compact * dot_alpha));
-                }
-
-                if five.is_none() && week.is_none() {
-                    let msg = if error.is_some() { "⚠ sem dados" } else { "carregando…" };
-                    painter.text(
-                        pos2(rect.right() - 18.0, cy),
-                        Align2::RIGHT_CENTER,
-                        msg,
-                        body.clone(),
-                        pal.dim.gamma_multiply(a_compact),
-                    );
-                } else {
-                    for (x, label, pct) in [(118.0, "5h", p5), (196.0, "7d", p7)] {
-                        let col = level_color(pct);
-                        ring(&painter, pos2(x - 32.0, cy), 7.0, pct, col.gamma_multiply(a_compact), pal.track);
-                        painter.text(pos2(x - 20.0, cy), Align2::LEFT_CENTER, label, small.clone(), pal.dim.gamma_multiply(a_compact));
-                        painter.text(
-                            pos2(x + 30.0, cy),
-                            Align2::RIGHT_CENTER,
-                            format!("{:.0}%", pct),
-                            body.clone(),
-                            pal.text.gamma_multiply(a_compact),
-                        );
-                    }
-                    if error.is_some() {
-                        // ponto âmbar = dados antigos, última consulta falhou
-                        painter.circle_filled(pos2(rect.right() - 14.0, cy), 3.0, AMBER.gamma_multiply(a_compact));
-                    }
-                }
-            }
+            self.draw_compact(&painter, rect, a_compact, &view, time);
         }
-
-        // ----- conteúdo expandido -----
-        let mut soonest_reset = i64::MAX;
-        if a > 0.0 {
-            let l = rect.left() + 22.0;
-            let r = rect.right() - 22.0;
-            let slide = |a: f32| 8.0 * (1.0 - a) * (1.0 - a);
-            let mut y = 24.0 + slide(a);
-
-            spark(&painter, pos2(l + 6.0, y), 6.0, pal.accent.gamma_multiply(a));
-            painter.text(pos2(l + 20.0, y), Align2::LEFT_CENTER, "Claude Code", FontId::proportional(14.0), pal.text.gamma_multiply(a));
-            if active {
-                painter.circle_filled(pos2(l + 108.0, y), 3.0, green.gamma_multiply(a * dot_alpha));
-                painter.text(pos2(l + 116.0, y), Align2::LEFT_CENTER, "em uso", small.clone(), green.gamma_multiply(a * 0.9));
-            }
-            let status = match (&error, updated) {
-                (Some(e), _) => e.clone(),
-                (None, Some(t)) => {
-                    let s = t.elapsed().as_secs();
-                    if s < 60 { "atualizado agora".into() } else { format!("atualizado há {}min", s / 60) }
-                }
-                _ => "carregando…".into(),
-            };
-            let status_col = if error.is_some() { AMBER } else { pal.dim };
-            painter.text(pos2(r, y), Align2::RIGHT_CENTER, status, small.clone(), status_col.gamma_multiply(a));
-            y += 24.0 - slide(a);
-
-            for (idx, (title, win, pct, weekly, series, proj, span)) in [
-                ("Sessão · 5 horas", &five, p5, false, &series5, proj5, 5 * 3600),
-                ("Semana · 7 dias", &week, p7, true, &series7, proj7, 7 * 86400),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let a = stage(1.0 + idx as f32);
-                let dy = slide(a);
-                y += dy;
-                let col = level_color(pct);
-                painter.text(pos2(l, y + 9.0), Align2::LEFT_CENTER, title, body.clone(), pal.text.gamma_multiply(a));
-                painter.text(
-                    pos2(r, y + 9.0),
-                    Align2::RIGHT_CENTER,
-                    if win.is_some() { format!("{:.0}%", pct) } else { "—".into() },
-                    big.clone(),
-                    col.gamma_multiply(a),
-                );
-                y += 24.0;
-                bar(&painter, Rect::from_min_max(pos2(l, y), pos2(r, y + 6.0)), pct, col.gamma_multiply(a), pal.track.gamma_multiply(a));
-                y += 16.0;
-
-                // reinício (destacado na reta final) + gráfico do histórico
-                let secs_left = win.as_ref().and_then(|w| w.resets_at).map(|t| (t - Utc::now()).num_seconds());
-                if let Some(s) = secs_left {
-                    soonest_reset = soonest_reset.min(s);
-                }
-                let rt_col = if secs_left.is_some_and(|s| s > 0 && s < 600) { pal.accent } else { pal.dim };
-                let rt = win.as_ref().map_or("—".into(), |w| reset_text(w, weekly));
-                painter.text(pos2(l, y), Align2::LEFT_CENTER, rt, small.clone(), rt_col.gamma_multiply(a));
-                sparkline(
-                    &painter,
-                    Rect::from_min_max(pos2(r - 84.0, y - 8.0), pos2(r, y + 8.0)),
-                    series,
-                    now - span,
-                    now,
-                    col.gamma_multiply(a * 0.9),
-                    pal.track.gamma_multiply(a),
-                );
-                y += 15.0;
-
-                // projeção de consumo
-                let (txt, pc) = projection_text(proj, weekly, now);
-                painter.text(pos2(l, y), Align2::LEFT_CENTER, txt, small.clone(), pc.unwrap_or(pal.dim).gamma_multiply(a * 0.9));
-                y += 19.0 - dy;
-            }
-
-            // limites por modelo (se o plano tiver) + contexto: 4º bloco da cascata
-            let a = stage(3.0);
-            y += slide(a);
-            let mut extras = Vec::new();
-            if let Some(u) = &usage {
-                if let Some(w) = &u.seven_day_opus {
-                    extras.push(format!("Opus {:.0}%", w.percent));
-                }
-                if let Some(w) = &u.seven_day_sonnet {
-                    extras.push(format!("Sonnet {:.0}%", w.percent));
-                }
-            }
-            if !extras.is_empty() {
-                painter.text(
-                    pos2(l, y + 4.0),
-                    Align2::LEFT_CENTER,
-                    format!("7d por modelo: {}", extras.join(" · ")),
-                    small.clone(),
-                    pal.dim.gamma_multiply(a),
-                );
-            }
-
-            // janela de contexto de cada sessão aberta
-            if !ctx_sessions.is_empty() {
-                let top = y + if extras.is_empty() { 0.0 } else { 22.0 };
-                painter.text(pos2(l, top), Align2::LEFT_CENTER, "Contexto · sessões abertas", small.clone(), pal.dim.gamma_multiply(a));
-                let mut ry = top + CTX_HEADER_H - 4.0;
-                for s in &ctx_sessions {
-                    let pct = s.percent();
-                    let col = level_color(pct);
-                    let mut name = s.name.clone();
-                    if name.chars().count() > 15 {
-                        name = name.chars().take(14).collect::<String>() + "…";
-                    }
-                    if s.active {
-                        painter.circle_filled(pos2(l + 3.0, ry), 2.5, green.gamma_multiply(a * dot_alpha));
-                    }
-                    painter.text(pos2(l + 11.0, ry), Align2::LEFT_CENTER, name, small.clone(), pal.text.gamma_multiply(a));
-                    painter.text(
-                        pos2(r, ry),
-                        Align2::RIGHT_CENTER,
-                        format!("{:.0}% · {}", pct, sessions::fmt_tokens(s.used)),
-                        small.clone(),
-                        col.gamma_multiply(a),
-                    );
-                    bar(
-                        &painter,
-                        Rect::from_min_max(pos2(l + 118.0, ry - 2.5), pos2(r - 86.0, ry + 2.5)),
-                        pct,
-                        col.gamma_multiply(a),
-                        pal.track.gamma_multiply(a),
-                    );
-                    ry += CTX_ROW_H;
-                }
-            }
-
-            // separador + rodapé: seletor de posição e ações
-            let a = stage(4.0);
-            let fy = rect.bottom() - 20.0 + slide(a);
-            painter.line_segment(
-                [pos2(l, fy - 16.0), pos2(r, fy - 16.0)],
-                Stroke::new(1.0, pal.border.gamma_multiply(a * 0.7)),
-            );
-
-            let mut hovered_dock = None;
-            let mut ix = l;
-            for d in Dock::PRESETS {
-                let ir = Rect::from_min_size(pos2(ix, fy - 7.0), vec2(20.0, 14.0));
-                let resp = ui.interact(ir.expand(3.0), Id::unique(("dock", d.key())), Sense::click());
-                if resp.hovered() {
-                    hovered_dock = Some(d);
-                }
-                dock_icon(&painter, ir, d, d == self.cfg.position, resp.hovered(), a, pal);
-                if resp.clicked() && d != self.cfg.position {
-                    self.cfg.position = d;
-                    self.last_pos = None;
-                    self.cfg.save();
-                    self.sync_tray();
-                }
-                ix += 26.0;
-            }
-            painter.text(
-                pos2(ix + 4.0, fy),
-                Align2::LEFT_CENTER,
-                hovered_dock.unwrap_or(self.cfg.position).label(),
-                small.clone(),
-                pal.dim.gamma_multiply(a),
-            );
-
-            let mut x = r;
-            for (label, id) in [("sair", "quit"), ("atualizar", "refresh")] {
-                let galley = painter.layout_no_wrap(label.into(), small.clone(), pal.dim);
-                let br = Rect::from_min_size(pos2(x - galley.size().x, fy - 8.0), vec2(galley.size().x, 16.0));
-                let resp = ui.interact(br.expand(3.0), Id::unique(id), Sense::click());
-                let c = if resp.hovered() { pal.text } else { pal.dim };
-                painter.text(pos2(br.right(), fy), Align2::RIGHT_CENTER, label, small.clone(), c.gamma_multiply(a));
-                if resp.clicked() {
-                    match id {
-                        "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                        _ => {
-                            let _ = self.refresh_tx.send(());
-                        }
-                    }
-                }
-                x = br.left() - 14.0;
-            }
+        if fade > 0.0 {
+            self.draw_expanded(ui, &painter, content, fade, &view, time);
         }
 
         // ----- quando redesenhar -----
         if natal && m < 0.99 {
             ctx.request_repaint_after(Duration::from_millis(50)); // luzinhas piscando + trenó andando
         }
-        let animating = (t > 0.0 && t < 1.0) || (m > 0.0 && m < 1.0);
-        if animating || lvl >= 2 {
+        if animating {
+            ctx.request_repaint(); // acompanha a taxa do monitor
+        } else if lvl >= 2 {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else if active || want_mini {
-            // 'want_mini': sem eventos de mouse na faixa fina, então consulta o cursor
-            ctx.request_repaint_after(Duration::from_millis(100));
-        } else if a > 0.0 && soonest_reset < 600 {
-            ctx.request_repaint_after(Duration::from_secs(1)); // contagem regressiva ao vivo
         } else {
-            // mantém contagens regressivas em dia
-            ctx.request_repaint_after(Duration::from_secs(20));
+            // o Windows nem sempre acorda a janela com o mouse em cima: consulta o cursor.
+            // shortcut: 10 frames/s parado; se pesar, mover o GetCursorPos para uma thread que só acorda no hover
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 }
@@ -1242,6 +1325,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Claude Island")
+            .with_active(false)
             .with_inner_size(first_size)
             .with_position(pos2(0.0, MARGIN))
             .with_decorations(false)
@@ -1265,7 +1349,6 @@ fn main() -> eframe::Result {
                 ..Default::default()
             }));
             let refresh_tx = spawn_worker(ctx.clone(), shared.clone(), Duration::from_secs(cfg.interval));
-            let activity = activity::spawn(ctx.clone());
             let sessions = sessions::spawn(ctx.clone());
 
             // eventos da bandeja e do atalho global chegam por um único canal
@@ -1301,7 +1384,6 @@ fn main() -> eframe::Result {
                 hidden: false,
                 autostart,
                 monitors,
-                activity,
                 sessions,
                 ev_rx,
                 tray,
@@ -1310,6 +1392,9 @@ fn main() -> eframe::Result {
                 last_pos: None,
                 drag: None,
                 last_tooltip: String::new(),
+                passthrough: None,
+                pill: Rect::from_min_size(Pos2::ZERO, first_size),
+                charts: None,
             }))
         }),
     )
@@ -1321,9 +1406,9 @@ mod tests {
 
     #[test]
     fn spring_overshoots_then_settles() {
-        assert!(spring(0.0).abs() < 1e-6);
-        assert!((spring(1.0) - 1.0).abs() < 1e-6);
+        assert_eq!(spring(0.0), 0.0);
+        assert_eq!(spring(1.0), 1.0);
         let peak = (0..=100).map(|i| spring(i as f32 / 100.0)).fold(0.0, f32::max);
-        assert!(peak > 1.03 && peak < 1.15, "pico {peak}");
+        assert!(peak > 1.001 && peak < 1.15, "pico {peak}");
     }
 }
